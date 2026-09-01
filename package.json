@@ -1,0 +1,29 @@
+{
+  "name": "ghibli-video-automation",
+  "version": "0.1.0",
+  "description": "Local, developer-friendly Ghibli-style AI video production automation system",
+  "main": "dist/index.js",
+  "type": "module",
+  "bin": {
+    "ghibli": "./bin/ghibli.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "ghibli": "tsx bin/ghibli.ts",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "chalk": "^5.4.1",
+    "commander": "^13.1.0",
+    "playwright": "^1.62.1",
+    "uuid": "^11.1.0",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.9",
+    "@types/uuid": "^10.0.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2",
+    "vitest": "^3.0.7"
+  }
+}
