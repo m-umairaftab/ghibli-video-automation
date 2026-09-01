@@ -4,6 +4,7 @@ import { createProjectCommand } from '../src/cli/commands/create.js';
 import { testFlowCommand } from '../src/cli/commands/test-flow.js';
 import { testVideoCommand } from '../src/cli/commands/test-video.js';
 import { testPipelineCommand } from '../src/cli/commands/test-pipeline.js';
+import { generateReferencesCommand } from '../src/cli/commands/generate-references.js';
 
 const program = new Command();
 
@@ -22,6 +23,20 @@ program
       await createProjectCommand(prompt, options);
     } catch (err: any) {
       console.error('Execution error:', err.message || err);
+      process.exit(1);
+    }
+  });
+
+program
+  .command('generate-references')
+  .description('Generate master reference sheets for characters and locations')
+  .option('-p, --project <projectId>', 'Project ID (default: test-pipeline-3-scenes)')
+  .option('-d, --debug', 'Keep browser open on failure for manual inspection')
+  .action(async (options: { project?: string; debug?: boolean }) => {
+    try {
+      await generateReferencesCommand(options);
+    } catch (err: any) {
+      console.error('Reference generation error:', err.message || err);
       process.exit(1);
     }
   });
@@ -57,7 +72,7 @@ program
 
 program
   .command('test-pipeline')
-  .description('Run Phase 4C multi-scene integration test with Google Flow')
+  .description('Run Phase 4C/4D/4E multi-scene integration test with Google Flow')
   .option('-s, --scenes <count>', 'Number of scenes to execute (default: 2)', '2')
   .option('-p, --project <projectId>', 'Project ID (default: test-pipeline-2-scenes)')
   .option('-d, --debug', 'Keep browser open on failure for manual inspection')

@@ -1,4 +1,6 @@
+import * as path from 'path';
 import { Location, LocationSchema } from '../core/types.js';
+import { GHIBLI_STYLE_PROMPT_PREFIX } from '../core/config.js';
 
 export class LocationRegistry {
   private locations: Map<string, Location> = new Map();
@@ -43,6 +45,14 @@ export class LocationRegistry {
   }
 
   /**
+   * Returns the standardized disk path for a location's master reference image.
+   */
+  public getReferenceImagePath(locId: string, projectDir: string): string {
+    const loc = this.get(locId);
+    return path.join(projectDir, 'locations', `${loc.id}.png`);
+  }
+
+  /**
    * Helper to build a structured canonical description for a location.
    */
   public static buildCanonicalDescription(
@@ -56,5 +66,34 @@ export class LocationRegistry {
     visualSignature: string
   ): string {
     return `${name}: ${environment} in ${geography}. Architecture: ${architecture}. Weather: ${weather}. Lighting: ${lighting}. Color palette: ${colorPalette}. Visual signature: ${visualSignature}.`;
+  }
+
+  /**
+   * Builds a master location reference establishing background prompt.
+   */
+  public static buildMasterReferencePrompt(loc: Location): string {
+    const canonicalDesc =
+      loc.canonicalDescription && loc.canonicalDescription.trim().length > 0
+        ? loc.canonicalDescription
+        : this.buildCanonicalDescription(
+            loc.name,
+            loc.environment,
+            loc.architecture,
+            loc.geography,
+            loc.weather,
+            loc.lighting,
+            loc.colorPalette,
+            loc.visualSignature
+          );
+
+    return [
+      GHIBLI_STYLE_PROMPT_PREFIX,
+      `MASTER LOCATION REFERENCE ESTABLISHING BACKGROUND:`,
+      `LOCATION: ${loc.name}`,
+      `ENVIRONMENT & ARCHITECTURAL BLUEPRINT: ${canonicalDesc}`,
+      `COMPOSITION & FRAMING: Clean architectural background establishing shot. Wide landscape composition, authentic Studio Ghibli painted background art. Absolutely zero human characters, zero character distractions. Pure environmental and structural layout.`,
+      `LIGHTING & COLOR: Soft natural ambient daylight, rich watercolor texture gradients, clear architectural lines.`,
+      `STRICT ARCHITECTURAL LOCK: Exact building geometry, roof tiles and materials, wooden beams, window shapes, and surrounding landscape features. Master reference anchor for location consistency across all scenes.`,
+    ].join('\n\n');
   }
 }

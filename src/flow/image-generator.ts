@@ -1,89 +1,95 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { Page, Frame, Locator } from 'playwright';
+import * as crypto from 'crypto';
+import { Page, Locator, Frame } from 'playwright';
 import chalk from 'chalk';
 import { FLOW_SELECTORS } from '../browser/selectors.js';
 import { HumanInteraction } from '../browser/human-interaction.js';
 import { FlowClient } from './client.js';
 
 export interface GenerationOptions {
-  timeoutMs?: number;
-  logsDir: string;
   outputPath: string;
+  referenceImagePaths?: string[];
+  logsDir: string;
+  timeoutMs?: number;
   debug?: boolean;
+  flowWorkspaceUrl?: string;
 }
 
 export class FlowImageGenerator {
   /**
-   * Diagnostic DOM inspection: logs detailed information about the current page structure.
+   * Helper to compute SHA-256 of a file buffer or disk path.
    */
-  public static async logPageDiagnostics(page: Page): Promise<void> {
-    const url = page.url();
-    const title = await page.title().catch(() => 'unknown');
-    console.log(chalk.blue('\n--- 🔍 Flow Page DOM Diagnostics ---'));
-    console.log(`🌐 Current URL:   ${chalk.white(url)}`);
-    console.log(`📑 Page Title:    ${chalk.white(title)}`);
-
-    const frames = page.frames();
-    console.log(`🖼️  Frames count:  ${frames.length} (including main frame)`);
-
-    for (let fIdx = 0; fIdx < frames.length; fIdx++) {
-      const frame = frames[fIdx];
-      const frameName = frame.name() || `Frame #${fIdx}`;
-      try {
-        const textareas = await frame.$$('textarea');
-        const contenteditables = await frame.$$('[contenteditable="true"]');
-        const roleTextboxes = await frame.$$('[role="textbox"]');
-        const buttons = await frame.$$('button, [role="button"]');
-        const images = await frame.$$('img');
-
-        console.log(`\n  [${frameName}] elements:`);
-        console.log(`    - Textareas:         ${textareas.length}`);
-        console.log(`    - Contenteditable:   ${contenteditables.length}`);
-        console.log(`    - Role="textbox":    ${roleTextboxes.length}`);
-        console.log(`    - Buttons:           ${buttons.length}`);
-        console.log(`    - Images:            ${images.length}`);
-
-        const allCandidates = [...textareas, ...contenteditables, ...roleTextboxes];
-        for (let i = 0; i < Math.min(allCandidates.length, 5); i++) {
-          const el = allCandidates[i];
-          const tagName = await el.evaluate((e) => e.tagName.toLowerCase());
-          const placeholder = await el.getAttribute('placeholder').catch(() => null);
-          const ariaLabel = await el.getAttribute('aria-label').catch(() => null);
-          const role = await el.getAttribute('role').catch(() => null);
-          const isVisible = await el.isVisible().catch(() => false);
-          console.log(
-            `      👉 Input #${i + 1}: <${tagName}> placeholder="${placeholder}" aria-label="${ariaLabel}" role="${role}" isVisible=${isVisible}`
-          );
-        }
-
-        const buttonTexts: string[] = [];
-        for (let i = 0; i < Math.min(buttons.length, 15); i++) {
-          const btn = buttons[i];
-          const text = (await btn.innerText().catch(() => '')).trim().replace(/\n/g, ' ');
-          const aria = await btn.getAttribute('aria-label').catch(() => null);
-          const label = text || aria;
-          if (label && label.length > 0 && !buttonTexts.includes(label)) {
-            buttonTexts.push(label);
-          }
-        }
-        console.log(`    - Visible Buttons: ${buttonTexts.map((t) => `"${t}"`).join(', ')}`);
-      } catch (e: any) {
-        console.log(`    ⚠️ Error inspecting frame ${frameName}: ${e.message}`);
-      }
-    }
-    console.log(chalk.blue('------------------------------------\n'));
+  public static getHash(filePath: string): string {
+    if (!fs.existsSync(filePath)) return '';
+    const buf = fs.readFileSync(filePath);
+    return crypto.createHash('sha256').update(buf).digest('hex');
   }
 
   /**
    * Navigates past landing page, onboarding modals, or project selection into the active studio workspace.
    */
-  public static async enterCreationWorkspace(page: Page): Promise<void> {
-    console.log(chalk.yellow('⏳ Checking if on landing page, welcome modal, or creation workspace...'));
+  public static async enterCreationWorkspace(page: Page, flowWorkspaceUrl?: string): Promise<string> {
+    if (flowWorkspaceUrl) {
+      console.log(chalk.yellow(`⏳ Navigating to existing Flow workspace: ${flowWorkspaceUrl}`));
+      await page.goto(flowWorkspaceUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
+      await page.waitForTimeout(2000);
 
-    await page.waitForTimeout(2000);
+      // Dismiss any welcome modal if it somehow appears
+      await this.dismissWelcomeModals(page);
+
+      // Verify it's a valid workspace (e.g., prompt input exists)
+      const isWorkspace = await this.findInputAcrossFrames(page, FLOW_SELECTORS.input.promptTextarea, 5000);
+      if (!isWorkspace) {
+        if (page.url().includes('/project/')) {
+          await this.findInputAcrossFrames(page, FLOW_SELECTORS.input.promptTextarea, 10000).catch(() => null);
+        }
+        const doubleCheck = await this.findInputAcrossFrames(page, FLOW_SELECTORS.input.promptTextarea, 2000);
+        if (!doubleCheck) {
+          throw new Error(`Failed to resume Flow workspace. URL ${flowWorkspaceUrl} did not load a valid project interface. Aborting to prevent silent fallback.`);
+        }
+      }
+      return page.url();
+    }
+
+    console.log(chalk.yellow('⏳ Checking if on landing page, welcome modal, or creation workspace...'));
+    await page.waitForTimeout(1500);
 
     // 1. Dismiss any welcome / onboarding modal if present
+    await this.dismissWelcomeModals(page);
+
+    // 2. Check if redirected to Google OAuth Sign-in
+    if (await FlowClient.isAuthPage(page)) {
+      console.log(chalk.yellow('⚠️ Redirected to Google Sign-in for Flow workspace.'));
+      await HumanInteraction.waitForUserConfirmation(
+        'Google sign-in required to access Google Flow / AI Test Kitchen.\nPlease log into your Google account in the opened Chrome window and wait until you are redirected back to the Flow workspace.'
+      );
+      await page.waitForLoadState('domcontentloaded').catch(() => {});
+      await page.waitForTimeout(4000);
+      console.log(chalk.green(`✓ Returned from authentication to URL: ${page.url()}`));
+    }
+
+    // 3. If on project picker landing page, open or create a project
+    const newProjectBtn = page.locator(
+      'button:has-text("New project"), button:has-text("Create new"), button:has-text("New Project"), button:has-text("New flow")'
+    ).first();
+
+    if (await newProjectBtn.isVisible().catch(() => false)) {
+      console.log(chalk.yellow('⏳ Entering creation project workspace...'));
+      console.log(chalk.cyan('👉 Clicking "button:has-text(\\"New project\\")" to enter project...'));
+      await newProjectBtn.click();
+      await page.waitForLoadState('domcontentloaded').catch(() => {});
+      try {
+        await page.waitForURL('**/project/*', { timeout: 15000 });
+      } catch (e) {
+        console.log(chalk.yellow('Warning: URL did not change to /project/* in time, continuing...'));
+      }
+      await page.waitForTimeout(3000);
+    }
+    return page.url();
+  }
+
+  private static async dismissWelcomeModals(page: Page): Promise<void> {
     for (let attempt = 0; attempt < 6; attempt++) {
       let modalFound = false;
       const dismissSelectors = [
@@ -110,58 +116,17 @@ export class FlowImageGenerator {
       }
       if (!modalFound) break;
     }
-
-    // 2. Check if redirected to Google OAuth Sign-in
-    if (await FlowClient.isAuthPage(page)) {
-      console.log(chalk.yellow('⚠️ Redirected to Google Sign-in for Flow workspace.'));
-      await HumanInteraction.waitForUserConfirmation(
-        'Google sign-in required to access Google Flow / AI Test Kitchen.\nPlease log into your Google account in the opened Chrome window and wait until you are redirected back to the Flow workspace.'
-      );
-      await page.waitForLoadState('domcontentloaded').catch(() => {});
-      await page.waitForTimeout(4000);
-      console.log(chalk.green(`✓ Returned from authentication to URL: ${page.url()}`));
-    }
-
-    // 3. Enter project workspace
-    if (!page.url().includes('/project/')) {
-      console.log(chalk.yellow('⏳ Entering creation project workspace...'));
-
-      const projectTargetSelectors = [
-        'button:has-text("New project")',
-        'button:has-text("add_2 New project")',
-        'button[aria-label*="New project" i]',
-        'button:has-text("Create new")',
-        'a[href*="/project/"]',
-        'div:has-text("Edit project")',
-        'div[class*="project" i]',
-      ];
-
-      for (const selector of projectTargetSelectors) {
-        try {
-          const target = page.locator(selector).first();
-          if (await target.isVisible()) {
-            console.log(chalk.cyan(`👉 Clicking "${selector}" to enter project...`));
-            await target.click({ force: true });
-            await page.waitForURL((url) => url.pathname.includes('/project/'), { timeout: 15000 }).catch(() => {});
-            await page.waitForTimeout(3000);
-            if (page.url().includes('/project/')) {
-              return;
-            }
-          }
-        } catch {
-          // continue
-        }
-      }
-    }
   }
 
   /**
-   * Switches model selector to Image mode (Nano Banana Pro / Imagen) if currently on Veo.
+   * Switches active generation model to Image FX / Imagen.
    */
   public static async switchModelToImage(page: Page): Promise<void> {
     const modelPillSelectors = [
       'button:has-text("Veo")',
       'div:has-text("Veo")',
+      'button:has-text("Nano Banana")',
+      'div:has-text("Nano Banana")',
       'button[aria-label*="model" i]',
     ];
 
@@ -169,17 +134,20 @@ export class FlowImageGenerator {
       try {
         const pill = page.locator(selector).first();
         if (await pill.isVisible().catch(() => false)) {
-          console.log(chalk.cyan(`👉 Found model selector pill ("${selector}"). Switching to Image model...`));
+          const text = (await pill.innerText().catch(() => '')).toLowerCase();
+          if (text.includes('imagen') || text.includes('image')) {
+            return; // Already image model
+          }
+          console.log(chalk.cyan(`👉 Switching model away from "${text.trim()}" to Image model...`));
           await pill.click();
           await page.waitForTimeout(1000);
 
-          const imgOption = page
-            .locator('div[role="menuitem"]:has-text("Nano Banana"), button:has-text("Nano Banana"), div[role="menuitem"]:has-text("Imagen"), button:has-text("Imagen")')
-            .first();
+          const imageOption = page.locator(
+            'div[role="menuitem"]:has-text("Imagen"), button:has-text("Imagen"), [role="option"]:has-text("Imagen"), [role="menuitem"]:has-text("Nano Banana")'
+          ).first();
 
-          if (await imgOption.isVisible().catch(() => false)) {
-            console.log(chalk.green('👉 Selecting Image generation model from menu...'));
-            await imgOption.click();
+          if (await imageOption.isVisible().catch(() => false)) {
+            await imageOption.click();
             await page.waitForTimeout(1500);
             return;
           }
@@ -191,8 +159,251 @@ export class FlowImageGenerator {
   }
 
   /**
-   * Confirms assistant generation approval buttons if present.
+   * Attaches one or more master reference images to Google Flow's current generation session.
    */
+  public static async attachReferenceImages(page: Page, referenceImagePaths: string[]): Promise<void> {
+    const validPaths = referenceImagePaths.filter((p) => fs.existsSync(p)).map((p) => path.resolve(p));
+    if (validPaths.length === 0) return;
+
+    console.log(chalk.cyan(`\n🖼️  Attaching ${validPaths.length} visual continuity reference image(s)...`));
+    for (const p of validPaths) {
+      const stats = fs.statSync(p);
+      console.log(chalk.gray(`  - Reference: ${path.basename(p)} (${(stats.size / 1024).toFixed(1)} KB)`));
+    }
+
+    // Direct input[type="file"]
+    const fileInput = page.locator('input[type="file"]').first();
+    if ((await fileInput.count().catch(() => 0)) > 0) {
+      try {
+        await fileInput.setInputFiles(validPaths);
+        console.log(chalk.green(`✓ Attached ${validPaths.length} reference file(s) via file input.`));
+        await page.waitForTimeout(3500); // Allow thumbnail previews to render fully
+        return;
+      } catch {
+        // continue
+      }
+    }
+
+    // Add Media menu
+    const addMediaBtn = page.locator('button:has-text("Add Media"), [aria-label*="Add Media" i]').first();
+    if (await addMediaBtn.isVisible().catch(() => false)) {
+      try {
+        await addMediaBtn.click().catch(() => {});
+        await page.waitForTimeout(1000);
+        const uploadMenuItem = page.locator('button:has-text("Upload media"), div[role="menuitem"]:has-text("Upload media"), text="Upload media"').first();
+        if (await uploadMenuItem.isVisible().catch(() => false)) {
+          const [fileChooser] = await Promise.all([
+            page.waitForEvent('filechooser', { timeout: 5000 }),
+            uploadMenuItem.click().catch(() => {}),
+          ]);
+          if (fileChooser) {
+            await fileChooser.setFiles(validPaths);
+            console.log(chalk.green(`✓ Attached ${validPaths.length} reference file(s) via "Upload media" file chooser.`));
+            await page.waitForTimeout(3500);
+          }
+        }
+      } catch {
+        // continue
+      }
+    }
+
+    await page.keyboard.press('Escape').catch(() => {});
+    await page.waitForTimeout(1000);
+  }
+
+  /**
+   * Automates the generation of a single keyframe image with strict lifecycle synchronization, reference hash duplicate guards, and card focusing.
+   */
+  public static async generateImage(
+    page: Page,
+    prompt: string,
+    options: GenerationOptions
+  ): Promise<{ imagePath: string; flowWorkspaceUrl: string }> {
+    const timeout = options.timeoutMs || 180000;
+    const startTime = Date.now();
+
+    console.log(chalk.cyan(`\n🎨 Starting Google Flow Image Generation...`));
+
+    // 1. Navigation step into workspace
+    const flowWorkspaceUrl = await this.enterCreationWorkspace(page, options.flowWorkspaceUrl);
+
+    // 2. Credit & Paywall Pre-Flight Check
+    await this.verifyNoBillingModals(page);
+
+    // 3. Ensure model is set for Image generation
+    await this.switchModelToImage(page);
+
+    // 4. Attach Reference Images if provided
+    if (options.referenceImagePaths && options.referenceImagePaths.length > 0) {
+      await this.attachReferenceImages(page, options.referenceImagePaths);
+    }
+
+    // Collect reference file hashes to guard against accidental reference capture
+    const refHashes = (options.referenceImagePaths || [])
+      .filter((p) => fs.existsSync(p))
+      .map((p) => this.getHash(p));
+
+    // Also include hashes of previous scene keyframes if they exist in the project
+    const scenesDir = path.dirname(path.dirname(options.outputPath));
+    if (fs.existsSync(scenesDir)) {
+      const sceneFolders = fs.readdirSync(scenesDir).filter(f => f.startsWith('scene-'));
+      for (const folder of sceneFolders) {
+        const prevImagePath = path.join(scenesDir, folder, 'image.png');
+        if (fs.existsSync(prevImagePath) && prevImagePath !== options.outputPath) {
+          const h = this.getHash(prevImagePath);
+          if (h && !refHashes.includes(h)) {
+            refHashes.push(h);
+          }
+        }
+      }
+    }
+
+    // 5. Locate prompt input across all frames
+    console.log(chalk.yellow('⏳ Locating prompt input field...'));
+    const inputResult = await this.findInputAcrossFrames(page, FLOW_SELECTORS.input.promptTextarea, 25000);
+
+    if (!inputResult) {
+      console.error(chalk.red('❌ Could not locate Flow prompt input textarea.'));
+      throw new Error(
+        `Could not locate Flow prompt input. Inspected ${page.frames().length} frames at URL: ${page.url()}`
+      );
+    }
+
+    const { element: inputElement, frame } = inputResult;
+    console.log(chalk.green('✓ Prompt input element located. Filling prompt...'));
+
+    await inputElement.click();
+    await inputElement.fill(prompt);
+    console.log(chalk.green('✓ Prompt filled successfully.'));
+
+    // Record baseline of all existing image sources AFTER references are attached
+    await page.waitForTimeout(1500);
+    const initialImageSrcs = await this.collectVisibleImageSrcs(page);
+    console.log(chalk.gray(`Diagnostics - Generation start time: ${new Date(startTime).toISOString()}`));
+    console.log(chalk.gray(`Diagnostics - Baseline existing images in workspace: ${initialImageSrcs.length}`));
+    const imageCardsSelector = 'div[role="img"], div:has(> img[src*="googleusercontent"]), div:has(> img[src*="/fx/api/trpc/media"]), div[class*="card" i]:has(img)';
+    const initialCardCount = await page.locator(imageCardsSelector).count().catch(() => 0);
+    console.log(chalk.gray(`Diagnostics - Baseline existing image cards: ${initialCardCount}`));
+
+    // 6. Submit generation request
+    console.log(chalk.yellow('⏳ Submitting generation request via prompt bar submit button...'));
+    await this.submitPrompt(inputElement, frame);
+    console.log(chalk.green('✓ Generation submitted successfully!'));
+
+    // 7. Wait for generation active state (Stop button or loading indicator)
+    console.log(chalk.yellow(`⏳ Monitoring image generation lifecycle (timeout: ${timeout / 1000}s)...`));
+    let renderActive = false;
+    const pollInterval = 2000;
+
+    const stopButtonSelector = 'button:has(i:has-text("stop")), button[aria-label*="Stop" i], button:has(i:has-text("progress_activity"))';
+
+    while (Date.now() - startTime < timeout) {
+      await this.verifyNoBillingModals(page);
+      await this.handleAssistantApproval(page);
+
+      const isStopVisible = await page.locator(stopButtonSelector).first().isVisible().catch(() => false);
+      const isProgressVisible = await page.locator('[aria-busy="true"], [role="progressbar"]').first().isVisible().catch(() => false);
+
+      if (isStopVisible || isProgressVisible) {
+        renderActive = true;
+      }
+
+      if (renderActive && !isStopVisible && !isProgressVisible) {
+        console.log(chalk.bold.green(`✓ Generation lifecycle complete! Render active state finished.`));
+        await page.waitForTimeout(2000); // Let DOM settle
+        
+        // Detect policy violations or errors
+        const errorText = await page.locator('text="Failed"').isVisible().catch(() => false);
+        const policyError = await page.locator('text="violate our policies"').isVisible().catch(() => false);
+        if (errorText || policyError) {
+          throw new Error("Google Flow generation failed (possible policy violation or server error).");
+        }
+        
+        break; // Stop polling and proceed to extraction validation
+      }
+
+      await page.waitForTimeout(pollInterval);
+    }
+
+    // 8. Focus completed image card on canvas and extract candidates
+    await page.keyboard.press('Escape').catch(() => {});
+    await page.waitForTimeout(1000);
+
+    const imageCards = page.locator(imageCardsSelector);
+    const finalCardCount = await imageCards.count().catch(() => 0);
+    console.log(chalk.cyan(`👉 Post-generation: ${finalCardCount} image cards on canvas (Baseline was ${initialCardCount})`));
+
+    let candidateSrcs: string[] = [];
+    
+    // Prefer the last image cards (the newest assistant response container)
+    if (finalCardCount > 0) {
+      for (let i = finalCardCount - 1; i >= Math.max(0, finalCardCount - 4); i--) {
+        const cardSrc = await imageCards.nth(i).locator('img').first().getAttribute('src').catch(() => '');
+        if (cardSrc && 
+            !candidateSrcs.includes(cardSrc) && 
+            !initialImageSrcs.includes(cardSrc) &&
+            !cardSrc.includes('avatar') &&
+            !cardSrc.includes('icon')) {
+          candidateSrcs.push(cardSrc);
+        }
+      }
+    }
+
+    if (candidateSrcs.length === 0) {
+      const finalImages = await this.collectVisibleImageSrcs(page);
+      const fallbackSrcs = finalImages.filter(
+        (src) =>
+          !initialImageSrcs.includes(src) &&
+          !src.includes('avatar') &&
+          !src.includes('profile') &&
+          !src.includes('icon') &&
+          !src.includes('data:image/svg')
+      );
+      candidateSrcs.push(...fallbackSrcs);
+    }
+
+    if (candidateSrcs.length === 0) {
+      throw new Error(`Image generation timed out after ${timeout / 1000}s without detecting a newly rendered asset.`);
+    }
+
+    // 9. Semantic identity tracking & validation (Hash checks)
+    let selectedSrc = '';
+    const tempPath = `${options.outputPath}.tmp`;
+    
+    for (let i = candidateSrcs.length - 1; i >= 0; i--) {
+      const candidateSrc = candidateSrcs[i];
+      console.log(chalk.gray(`Evaluating candidate image ${candidateSrc.substring(0, 40)}...`));
+      try {
+        await this.saveImageToDisk(page, candidateSrc, tempPath);
+        const candidateHash = this.getHash(tempPath);
+        console.log(chalk.gray(`Diagnostics - Candidate SHA-256: ${candidateHash}`));
+        
+        if (refHashes.includes(candidateHash)) {
+          console.log(chalk.red(`⚠️ Candidate rejected: Byte-identical to an attached reference or previous scene.`));
+          if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
+          continue; // try next candidate
+        }
+        
+        console.log(chalk.green(`✓ Candidate accepted: Unique hash confirmed (Selection reason: Genuine new generation).`));
+        selectedSrc = candidateSrc;
+        
+        // Move temp file to final output path
+        fs.renameSync(tempPath, options.outputPath);
+        break;
+      } catch (e: any) {
+        console.log(chalk.yellow(`⚠️ Failed to download/hash candidate: ${e.message}`));
+        if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
+      }
+    }
+
+    if (!selectedSrc) {
+      throw new Error('All generated output candidates were rejected (hash collisions with references/previous scenes) or failed to download. Failing loudly.');
+    }
+
+    console.log(chalk.green(`✅ Image successfully saved to: ${options.outputPath}`));
+    return { imagePath: options.outputPath, flowWorkspaceUrl };
+  }
+
   public static async handleAssistantApproval(page: Page): Promise<boolean> {
     const approveLocators = [
       page.getByText('Approve, do not ask again', { exact: false }),
@@ -200,7 +411,6 @@ export class FlowImageGenerator {
       page.locator('button:has-text("Approve")'),
       page.locator('[role="button"]:has-text("Approve")'),
       page.locator('div:has-text("Approve")'),
-      page.locator('text=Approve'),
     ];
 
     for (const loc of approveLocators) {
@@ -222,139 +432,6 @@ export class FlowImageGenerator {
     return false;
   }
 
-  /**
-   * Automates the generation of a single keyframe image using Google Flow / Image workspace.
-   */
-  public static async generateImage(
-    page: Page,
-    prompt: string,
-    options: GenerationOptions
-  ): Promise<string> {
-    const timeout = options.timeoutMs || 180000;
-    const startTime = Date.now();
-
-    console.log(chalk.cyan(`\n🎨 Starting Google Flow Image Generation...`));
-
-    // 1. Diagnostic Dump of initial page
-    await this.logPageDiagnostics(page);
-
-    // 2. Navigation step into workspace
-    await this.enterCreationWorkspace(page);
-
-    // 3. Post-navigation Diagnostic Dump
-    await this.logPageDiagnostics(page);
-
-    // 4. Credit & Paywall Pre-Flight Check
-    await this.verifyNoBillingModals(page);
-
-    // 5. Ensure model is set for Image generation
-    await this.switchModelToImage(page);
-
-    // 6. Locate prompt input across all frames
-    console.log(chalk.yellow('⏳ Locating prompt input field...'));
-    const inputResult = await this.findInputAcrossFrames(page, FLOW_SELECTORS.input.promptTextarea, 15000);
-
-    if (!inputResult) {
-      console.error(chalk.red('❌ Could not locate Flow prompt input textarea.'));
-      await this.logPageDiagnostics(page);
-      throw new Error(
-        `Could not locate Flow prompt input. Inspected ${page.frames().length} frames at URL: ${page.url()}`
-      );
-    }
-
-    const { element: inputElement, frame } = inputResult;
-    console.log(chalk.green('✓ Prompt input element located. Filling prompt...'));
-
-    await inputElement.click();
-    await inputElement.fill(prompt);
-    console.log(chalk.green('✓ Prompt filled successfully.'));
-
-    // Count existing images before submit to detect new asset
-    const initialImageSrcs = await this.collectVisibleImageSrcs(page);
-    console.log(chalk.gray(`Initial image count in workspace: ${initialImageSrcs.length}`));
-
-    // 7. Submit the prompt via generate button or keyboard shortcut
-    console.log(chalk.yellow('⏳ Submitting generation request via prompt bar submit button...'));
-    await this.submitPrompt(inputElement, frame);
-    console.log(chalk.green('✓ Generation submitted successfully!'));
-
-    // 8. Poll for Generation Completion with timeout & approval handler
-    console.log(chalk.yellow(`⏳ Waiting for image generation to complete (timeout: ${timeout / 1000}s)...`));
-
-    let generatedImageSrc = '';
-    const pollInterval = 2500;
-
-    while (Date.now() - startTime < timeout) {
-      await this.verifyNoBillingModals(page);
-
-      // Handle assistant spend approval if shown
-      await this.handleAssistantApproval(page);
-
-      // Check for any newly appeared image in workspace that wasn't in initialImageSrcs
-      const currentImages = await this.collectVisibleImageSrcs(page);
-      const newImages = currentImages.filter(
-        (src) =>
-          !initialImageSrcs.includes(src) &&
-          !src.includes('avatar') &&
-          !src.includes('profile') &&
-          !src.includes('icon') &&
-          !src.includes('data:image/svg')
-      );
-
-      if (newImages.length > 0) {
-        generatedImageSrc = newImages[newImages.length - 1];
-        console.log(chalk.green(`✓ New generated keyframe image detected in Flow workspace!`));
-        break;
-      }
-
-      // Also check standard image selectors across all frames
-      for (const f of page.frames()) {
-        for (const selector of FLOW_SELECTORS.output.mediaGridImage) {
-          try {
-            const img = f.locator(selector).first();
-            if (await img.isVisible().catch(() => false)) {
-              const src = await img.getAttribute('src').catch(() => null);
-              if (
-                src &&
-                (src.startsWith('data:image') ||
-                  src.startsWith('blob:') ||
-                  src.includes('googleusercontent.com') ||
-                  src.includes('/fx/api/trpc/media')) &&
-                !src.includes('avatar') &&
-                !src.includes('profile') &&
-                !initialImageSrcs.includes(src)
-              ) {
-                generatedImageSrc = src;
-                console.log(chalk.green('✓ Generated keyframe image detected in Flow workspace!'));
-                break;
-              }
-            }
-          } catch {
-            // continue
-          }
-        }
-        if (generatedImageSrc) break;
-      }
-
-      if (generatedImageSrc) break;
-      await page.waitForTimeout(pollInterval);
-    }
-
-    if (!generatedImageSrc) {
-      throw new Error(`Generation timed out after ${timeout / 1000}s without detecting a completed image output.`);
-    }
-
-    // 9. Download and save asset to destination
-    console.log(chalk.yellow(`⏳ Saving generated image asset to: ${options.outputPath}`));
-    await this.saveImageToDisk(page, generatedImageSrc, options.outputPath);
-
-    console.log(chalk.green(`✅ Image successfully saved to: ${options.outputPath}`));
-    return options.outputPath;
-  }
-
-  /**
-   * Submits prompt by targeting the circular submit arrow button in the prompt bar container or pressing Enter.
-   */
   public static async submitPrompt(inputElement: Locator, frame: Frame): Promise<void> {
     for (const selector of FLOW_SELECTORS.input.generateButton) {
       try {
@@ -376,9 +453,6 @@ export class FlowImageGenerator {
     await inputElement.press('Meta+Enter');
   }
 
-  /**
-   * Collects all currently rendered image sources on the page.
-   */
   public static async collectVisibleImageSrcs(page: Page): Promise<string[]> {
     const srcs: string[] = [];
     for (const frame of page.frames()) {
@@ -386,7 +460,17 @@ export class FlowImageGenerator {
         const frameImages = await frame.$$eval('img', (imgs) =>
           imgs
             .map((img) => img.src)
-            .filter((src) => src && src.length > 0 && !src.includes('data:image/svg'))
+            .filter(
+              (src) =>
+                src &&
+                src.length > 0 &&
+                !src.includes('data:image/svg') &&
+                !src.includes('avatar') &&
+                !src.includes('profile') &&
+                !src.includes('icon') &&
+                !src.includes('googlelogo') &&
+                !src.includes('gstatic.com')
+            )
         );
         srcs.push(...frameImages);
       } catch {
@@ -396,9 +480,6 @@ export class FlowImageGenerator {
     return Array.from(new Set(srcs));
   }
 
-  /**
-   * Strict safety check: If any upgrade/billing modal appears, immediately stop.
-   */
   public static async verifyNoBillingModals(page: Page): Promise<void> {
     for (const frame of page.frames()) {
       for (const selector of FLOW_SELECTORS.billingProtection.paywallIndicators) {

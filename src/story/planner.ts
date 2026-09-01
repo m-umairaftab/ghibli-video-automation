@@ -1,3 +1,4 @@
+import * as path from "path";
 import { v4 as uuidv4 } from 'uuid';
 import { DEFAULT_PROJECT_CONFIG, ProjectConfig } from '../core/config.js';
 import { Character, Location, Scene, Story, StorySchema } from '../core/types.js';
@@ -7,6 +8,7 @@ import { PromptCompiler, SceneContext } from './prompt-compiler.js';
 
 export interface StoryPlanOptions {
   projectId?: string;
+  projectDir?: string;
   config?: Partial<ProjectConfig>;
 }
 
@@ -25,10 +27,16 @@ export class StoryPlanner {
 
     // 1. Generate Canonical Characters Registry
     const characters = this.generateCharacters(userPrompt);
+    for (const char of characters) {
+      char.masterPrompt = CharacterRegistry.buildMasterReferencePrompt(char);
+    }
     const charRegistry = new CharacterRegistry(characters);
 
     // 2. Generate Canonical Locations Registry
     const locations = this.generateLocations(userPrompt);
+    for (const loc of locations) {
+      loc.masterPrompt = LocationRegistry.buildMasterReferencePrompt(loc);
+    }
     const locRegistry = new LocationRegistry(locations);
 
     // 3. Generate 10-Scene Blueprint with Pacing Rules
@@ -37,21 +45,37 @@ export class StoryPlanner {
     // 4. Compile Image & Video Prompts for each scene with continuity
     const compiledScenes: Scene[] = [];
     for (let i = 0; i < rawScenes.length; i++) {
-      const raw = rawScenes[i];
+      const raw = rawScenes[i] as Scene;
       const prev = i > 0 ? compiledScenes[i - 1] : undefined;
       const nextRaw = i < rawScenes.length - 1 ? rawScenes[i + 1] : undefined;
 
       const context: SceneContext = {
         previousScene: prev,
-        currentScene: raw as Scene,
+        currentScene: raw,
         nextScene: nextRaw as Partial<Scene>,
       };
 
-      const imagePrompt = PromptCompiler.compileImagePrompt(raw as Scene, charRegistry, locRegistry, context);
-      const videoPrompt = PromptCompiler.compileVideoPrompt(raw as Scene, charRegistry, locRegistry, context);
+      const sp = PromptCompiler.compileStructuredFields(raw, charRegistry, locRegistry, context);
+      raw.structuredPrompt = sp;
+
+      const imagePrompt = PromptCompiler.compileImagePrompt(raw, charRegistry, locRegistry, context);
+      const videoPrompt = PromptCompiler.compileVideoPrompt(raw, charRegistry, locRegistry, context);
+
+      const refPaths: string[] = [];
+      const projectDir = options.projectDir || (options.projectId ? path.join(process.cwd(), 'projects', options.projectId) : '/tmp/test-project-4e');
+      
+      for (const charId of raw.characterIds) {
+        refPaths.push(path.join(projectDir, 'characters', `${charId}.png`));
+      }
+      refPaths.push(path.join(projectDir, 'locations', `${raw.locationId}.png`));
+      if (prev && config.enablePreviousSceneReference) {
+        refPaths.push(path.join(projectDir, 'scenes', `scene-${String(prev.sceneNumber).padStart(2, '0')}`, 'image.png'));
+      }
 
       const finalScene: Scene = {
         ...raw,
+        structuredPrompt: sp,
+        referenceImagePaths: refPaths,
         imagePrompt,
         videoPrompt,
       };
@@ -202,7 +226,7 @@ export class StoryPlanner {
     config: ProjectConfig,
     characters: CharacterRegistry,
     locations: LocationRegistry
-  ): Omit<Scene, 'imagePrompt' | 'videoPrompt'>[] {
+  ): Omit<Scene, 'imagePrompt' | 'videoPrompt' | 'structuredPrompt' | 'referenceImagePaths'>[] {
     const locExt = locations.get('loc_cottage_exterior').id;
     const locInt = locations.get('loc_cottage_interior').id;
 
@@ -274,7 +298,7 @@ export class StoryPlanner {
         sceneNumber: 3,
         durationSeconds: config.targetSceneDurationSeconds,
         locationId: locInt,
-        characterIds: [charGrandmother],
+        characterIds: [],
         narrativePurpose: 'Establish Obaasan Emi brewing fresh roasted barley tea in the warm kitchen.',
         phase: 'Daily Life & Environment Setup',
         visualDescription:
@@ -438,9 +462,9 @@ export class StoryPlanner {
         narrativePurpose: 'Grandmother wraps a warm hand-knitted shawl around Hana as they enjoy the peaceful evening.',
         phase: 'Resolution Begins',
         visualDescription:
-          'Obaasan Emi draping a soft crimson wool shawl over Hana’s shoulders as Hana smiles back, the wooden figurine resting safely on the low table beside their empty tea cups.',
+          'Obaasan Emi draping a warm crimson wool shawl over Hana’s shoulders as Hana smiles back, the carved wooden figurine resting safely on the low table beside their empty tea cups.',
         camera: {
-          shotType: 'Medium intimate shot',
+          shotType: 'Intimate medium domestic shot',
           movement: 'Gentle slow pan following grandmother’s caring motion',
           angle: 'Eye-level warm domestic framing',
         },
@@ -466,13 +490,13 @@ export class StoryPlanner {
         sceneNumber: 9,
         durationSeconds: config.targetSceneDurationSeconds,
         locationId: locInt,
-        characterIds: [charGrandmother],
+        characterIds: [],
         narrativePurpose: 'A lingering, meditative still-life moment capturing the beauty of everyday simplicity.',
         phase: 'Calm Reflective Moment',
         visualDescription:
-          'Close-up still-life composition of the empty tea cups, the wooden figurine, and a small vase with wild field blossoms on the low table, with raindrops softly dripping past the dark window outside.',
+          'Close-up still-life composition of the empty tea cups, the carved wooden figurine, and a small vase with wild field blossoms on the low table, with raindrops softly dripping past the dark window outside.',
         camera: {
-          shotType: 'Close-up macro composition',
+          shotType: 'Close-up macro detail shot',
           movement: 'Micro slow focus pull from flower petals to the rain outside',
           angle: 'Slight high angle 45 degrees',
         },
@@ -497,7 +521,7 @@ export class StoryPlanner {
         narrativePurpose: 'Final slow pull-back over the sleeping cottage under starry night skies.',
         phase: 'Final Peaceful / Aerial Resolution',
         visualDescription:
-          'Grand concluding aerial drone shot slowly pulling back into the night sky, showing the small glowing cottage like a warm lantern in the dark tranquil valley as stars begin emerging between clearing clouds.',
+          'Grand concluding extreme wide aerial pull-back shot ascending high above into the night sky, showing the small glowing cottage like a warm lantern in the dark tranquil valley as stars begin emerging between clearing clouds.',
         camera: {
           shotType: 'Extreme wide aerial pull-back',
           movement: 'Slow upward and backward aerial ascent receding into the twilight sky',

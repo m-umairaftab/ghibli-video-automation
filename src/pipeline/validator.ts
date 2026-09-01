@@ -1,4 +1,5 @@
 import * as fs from 'fs';
+import * as crypto from 'crypto';
 import { execSync } from 'child_process';
 
 export interface ImageValidationResult {
@@ -162,5 +163,28 @@ export class MediaValidator {
         error: `ffprobe verification failed: ${err.message}`,
       };
     }
+  }
+
+  /**
+   * Validates that a generated asset does not duplicate any input reference files by SHA-256 hash.
+   */
+  public static validateNonDuplicate(assetPath: string, referencePaths: string[]): { valid: boolean; error?: string } {
+    if (!fs.existsSync(assetPath)) {
+      return { valid: false, error: `Asset does not exist on disk: ${assetPath}` };
+    }
+    const assetHash = crypto.createHash('sha256').update(fs.readFileSync(assetPath)).digest('hex');
+
+    for (const ref of referencePaths) {
+      if (fs.existsSync(ref)) {
+        const refHash = crypto.createHash('sha256').update(fs.readFileSync(ref)).digest('hex');
+        if (refHash === assetHash) {
+          return {
+            valid: false,
+            error: `Generated asset hash (${assetHash.slice(0, 8)}) is identical to input reference: ${ref}`,
+          };
+        }
+      }
+    }
+    return { valid: true };
   }
 }

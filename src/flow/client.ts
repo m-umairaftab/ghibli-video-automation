@@ -54,7 +54,7 @@ export class FlowClient {
         debug: this.debug,
       });
 
-      return resultPath;
+      return resultPath.imagePath;
     } catch (err: any) {
       console.error(chalk.red(`\n❌ Flow Generation Error: ${err.message}`));
       await this.browserManager.captureErrorScreenshot(page, logsDir, 'flow-poc-failure');
@@ -105,7 +105,7 @@ export class FlowClient {
         debug: this.debug,
       });
 
-      return resultPath;
+      return resultPath.videoPath;
     } catch (err: any) {
       console.error(chalk.red(`\n❌ Flow Video Generation Error: ${err.message}`));
       await this.browserManager.captureErrorScreenshot(page, logsDir, 'flow-video-poc-failure');

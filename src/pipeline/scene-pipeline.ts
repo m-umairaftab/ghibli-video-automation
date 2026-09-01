@@ -29,6 +29,7 @@ export interface SceneSummary {
   videoDurationSec: number;
   imagePrompt: string;
   motionPrompt: string;
+  referenceImagesCount?: number;
 }
 
 export interface PipelineRunResult {
@@ -62,17 +63,22 @@ export class ScenePipelineRunner {
   }
 
   /**
-   * Executes the multi-scene pipeline sequentially with full idempotency, resumption, and state safety.
+   * Executes the multi-scene pipeline sequentially with full visual continuity, master references, idempotency, and state safety.
    */
   public async run(scenesToRun = 10): Promise<PipelineRunResult> {
     const story = this.projectStore.getStory(this.projectId);
     const projectId = this.projectId;
     const projDir = this.projectStore.getProjectDir(projectId);
     const logsDir = path.join(projDir, 'logs');
+    const charactersDir = path.join(projDir, 'characters');
+    const locationsDir = path.join(projDir, 'locations');
+
     if (!fs.existsSync(logsDir)) fs.mkdirSync(logsDir, { recursive: true });
+    if (!fs.existsSync(charactersDir)) fs.mkdirSync(charactersDir, { recursive: true });
+    if (!fs.existsSync(locationsDir)) fs.mkdirSync(locationsDir, { recursive: true });
 
     // Initialize or load existing run state
-    const runState = this.stateManager.initOrLoad(projectId, story.scenes.length, scenesToRun);
+    let runState = this.stateManager.initOrLoad(projectId, story.scenes.length, scenesToRun);
     runState.status = 'RUNNING';
     this.stateManager.save(runState);
 
@@ -141,6 +147,15 @@ export class ScenePipelineRunner {
         const imagePath = path.join(sceneDir, 'image.png');
         const videoPath = path.join(sceneDir, 'raw-video.mp4');
 
+        // Resolve reference images for this scene
+        const existingReferenceImages = (scene.referenceImagePaths || []).filter((p) => fs.existsSync(p));
+        if (existingReferenceImages.length > 0) {
+          console.log(chalk.cyan(`🖼️  Active visual references for Scene ${i} (${existingReferenceImages.length}):`));
+          for (const ref of existingReferenceImages) {
+            console.log(chalk.gray(`   - ${path.basename(ref)}`));
+          }
+        }
+
         const sceneSummary: SceneSummary = {
           sceneNumber: i,
           status: 'PENDING',
@@ -151,6 +166,7 @@ export class ScenePipelineRunner {
           videoDurationSec: 0,
           imagePrompt: scene.imagePrompt,
           motionPrompt: scene.videoPrompt,
+          referenceImagesCount: existingReferenceImages.length,
         };
 
         try {
@@ -166,7 +182,7 @@ export class ScenePipelineRunner {
               imagePrompt: scene.imagePrompt,
             });
           } else {
-            console.log(chalk.yellow(`⏳ Keyframe image missing or invalid. Initiating Google Flow Image Generation...`));
+            console.log(chalk.yellow(`⏳ Keyframe image missing or invalid. Initiating Google Flow Image Generation with visual references...`));
             this.stateManager.updateScene(i, {
               status: 'IMAGE_GENERATING',
               imagePath,
@@ -178,18 +194,29 @@ export class ScenePipelineRunner {
             // Pre-flight billing check
             await FlowImageGenerator.verifyNoBillingModals(page);
 
-            // Generate Image
-            await FlowImageGenerator.generateImage(page, scene.imagePrompt, {
+            // Generate Image with reference images attached
+            const result = await FlowImageGenerator.generateImage(page, scene.imagePrompt, {
               outputPath: imagePath,
+              referenceImagePaths: scene.referenceImagePaths || [],
               logsDir,
               timeoutMs: 180000,
               debug: this.debug,
+              flowWorkspaceUrl: runState.flowWorkspaceUrl,
             });
+
+            if (result.flowWorkspaceUrl && result.flowWorkspaceUrl !== runState.flowWorkspaceUrl) {
+              runState = this.stateManager.updateState({ flowWorkspaceUrl: result.flowWorkspaceUrl });
+            }
 
             // Validate generated image
             const postImgCheck = MediaValidator.validateImage(imagePath);
             if (!postImgCheck.valid) {
               throw new Error(`Generated image validation failed: ${postImgCheck.error}`);
+            }
+
+            const dupCheck = MediaValidator.validateNonDuplicate(imagePath, scene.referenceImagePaths || []);
+            if (!dupCheck.valid) {
+              throw new Error(`Generated image validation failed: ${dupCheck.error}`);
             }
 
             console.log(chalk.green(`✓ Scene ${i} keyframe image successfully created & validated (${(postImgCheck.sizeBytes / 1024).toFixed(1)} KB)`));
@@ -229,7 +256,7 @@ export class ScenePipelineRunner {
             await FlowImageGenerator.verifyNoBillingModals(page);
 
             // Generate Video
-            await FlowVideoGenerator.generateVideoFromImage(page, {
+            const vidResult = await FlowVideoGenerator.generateVideoFromImage(page, {
               imagePath,
               motionPrompt: scene.videoPrompt,
               durationSeconds: scene.durationSeconds || 10,
@@ -237,7 +264,12 @@ export class ScenePipelineRunner {
               logsDir,
               timeoutMs: 600000,
               debug: this.debug,
+              flowWorkspaceUrl: runState.flowWorkspaceUrl,
             });
+
+            if (vidResult.flowWorkspaceUrl && vidResult.flowWorkspaceUrl !== runState.flowWorkspaceUrl) {
+              runState = this.stateManager.updateState({ flowWorkspaceUrl: vidResult.flowWorkspaceUrl });
+            }
 
             // Validate generated video
             const postVidCheck = MediaValidator.validateVideo(videoPath, 10, 2.5);

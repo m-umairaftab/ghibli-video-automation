@@ -38,6 +38,7 @@ export const PipelineRunStateSchema = z.object({
   startedAt: z.string(),
   updatedAt: z.string(),
   error: z.string().optional(),
+  flowWorkspaceUrl: z.string().url().optional(),
 });
 
 export type PipelineRunState = z.infer<typeof PipelineRunStateSchema>;
@@ -135,6 +136,17 @@ export class PipelineStateManager {
     current.currentSceneNumber = sceneNumber;
     current.updatedAt = new Date().toISOString();
 
+    this.save(current);
+    return current;
+  }
+
+  /**
+   * Updates global run state properties.
+   */
+  public updateState(update: Partial<PipelineRunState>): PipelineRunState {
+    const current = this.load();
+    Object.assign(current, update);
+    current.updatedAt = new Date().toISOString();
     this.save(current);
     return current;
   }

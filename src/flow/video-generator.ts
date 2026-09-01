@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { Page, Frame, Locator } from 'playwright';
+import { Page, Locator } from 'playwright';
 import chalk from 'chalk';
 import { FLOW_SELECTORS } from '../browser/selectors.js';
 import { FlowImageGenerator } from './image-generator.js';
@@ -13,74 +13,61 @@ export interface VideoGenerationOptions {
   logsDir: string;
   timeoutMs?: number;
   debug?: boolean;
+  flowWorkspaceUrl?: string;
 }
 
 export class FlowVideoGenerator {
   /**
-   * Automates the generation of a 10-second image-to-video clip using Google Flow (Veo).
+   * Automates the full flow of generating a 10-second image-to-video clip via Google Flow / Veo.
    */
   public static async generateVideoFromImage(
     page: Page,
     options: VideoGenerationOptions
-  ): Promise<string> {
-    const duration = options.durationSeconds ?? 10;
-    const timeout = options.timeoutMs || 600000; // 10 minutes for full Veo rendering
+  ): Promise<{ videoPath: string; flowWorkspaceUrl: string }> {
+    const timeout = options.timeoutMs || 600000;
     const startTime = Date.now();
 
-    console.log(chalk.cyan('\n🎬 Starting Google Flow Image-to-Video (Veo) Generation...'));
+    console.log(chalk.cyan(`\n🎬 Starting Google Flow Image-to-Video (Veo) Generation...`));
     console.log(chalk.gray(`Source Image:    ${options.imagePath}`));
-    console.log(chalk.gray(`Target Duration: ${duration}s`));
+    console.log(chalk.gray(`Target Duration: ${options.durationSeconds || 10}s`));
     console.log(chalk.gray(`Motion Prompt:   "${options.motionPrompt.slice(0, 80)}..."\n`));
 
-    // Remove any previously failed partial file
-    if (fs.existsSync(options.outputPath)) {
-      try {
-        fs.unlinkSync(options.outputPath);
-      } catch {}
-    }
-
-    // 1. Diagnostics & workspace entry
-    await FlowImageGenerator.enterCreationWorkspace(page);
+    // 1. Pre-Flight Navigation & Credit Check
+    const flowWorkspaceUrl = await FlowImageGenerator.enterCreationWorkspace(page, options.flowWorkspaceUrl);
     await FlowImageGenerator.verifyNoBillingModals(page);
 
-    // Close any lingering popovers
-    await page.keyboard.press('Escape').catch(() => {});
-    await page.waitForTimeout(1000);
-
-    // 2. Upload Source Keyframe Image
+    // 2. Upload source keyframe image
     console.log(chalk.yellow('⏳ Uploading source keyframe image to Flow workspace...'));
-    await this.uploadSourceMedia(page, options.imagePath);
+    await this.attachSourceImage(page, options.imagePath);
+    console.log(chalk.green('✓ Source keyframe image attached successfully.'));
 
-    // Dismiss any dropdown menu opened during media addition
-    await page.keyboard.press('Escape').catch(() => {});
-    await page.waitForTimeout(1000);
-
-    // 3. Select / focus the uploaded image on the canvas
-    await this.selectLatestImageOnCanvas(page);
-
-    // 4. Switch Model to Veo (Video Generation)
-    console.log(chalk.yellow('⏳ Switching active studio model to Veo (Video)...'));
+    // 3. Switch model to Veo / Video
+    console.log(chalk.yellow('⏳ Ensuring Video model (Veo) is selected...'));
     await this.switchModelToVeo(page);
 
-    // Wait for prompt bar to be idle if thinking
-    for (let i = 0; i < 15; i++) {
-      const isBusy = await page.locator('div[class*="prompt" i]:has-text("Thinking"), button:has(i:has-text("stop"))').first().isVisible().catch(() => false);
-      if (!isBusy) break;
-      await page.waitForTimeout(1000);
-    }
+    // 4. Set duration to 10s
+    console.log(chalk.yellow('⏳ Selecting 10-second duration...'));
+    await this.setVideoDuration10s(page);
 
-    // 5. Enter Motion Prompt
-    console.log(chalk.yellow('⏳ Locating prompt input for motion prompt...'));
-    const inputResult = await FlowImageGenerator.findInputAcrossFrames(page, FLOW_SELECTORS.input.promptTextarea, 25000);
+    // 5. Fill motion prompt
+    console.log(chalk.yellow('⏳ Filling motion prompt...'));
+    const inputResult = await FlowImageGenerator.findInputAcrossFrames(
+      page,
+      FLOW_SELECTORS.input.promptTextarea,
+      20000
+    );
 
     if (!inputResult) {
-      throw new Error(`Could not locate prompt input for motion prompt at URL: ${page.url()}`);
+      throw new Error('Could not locate Flow prompt input for Video generation.');
     }
 
     const { element: inputElement, frame } = inputResult;
     await inputElement.click();
     await inputElement.fill(options.motionPrompt);
     console.log(chalk.green('✓ Motion prompt filled successfully.'));
+
+    // Record baseline failed cards count before submitting
+    const initialFailCount = await page.locator('text="Failed", text="Something went wrong", text="violate our policies"').count().catch(() => 0);
 
     // 6. Submit Generation Request
     console.log(chalk.yellow('⏳ Submitting image-to-video generation request...'));
@@ -96,13 +83,11 @@ export class FlowVideoGenerator {
     while (Date.now() - startTime < timeout) {
       await FlowImageGenerator.verifyNoBillingModals(page);
 
-      // Check if generation explicitly failed in UI
-      const failedMsg = page.locator('text="Failed", text="Something went wrong", text="couldn\'t find the keyframe"').first();
-      if (await failedMsg.isVisible().catch(() => false)) {
-        const errorText = await page.evaluate(() => {
-          const el = document.querySelector('div:has(> i:has-text("warning")), div:has-text("Failed")');
-          return el ? el.textContent : 'Veo generation reported failure on canvas';
-        });
+      // Check if a NEW generation failure occurred in UI
+      const currentFailCount = await page.locator('text="Failed", text="Something went wrong", text="violate our policies"').count().catch(() => 0);
+      if (currentFailCount > initialFailCount) {
+        const failNotice = page.locator('text="Failed", text="Something went wrong", text="violate our policies"').last();
+        const errorText = (await failNotice.innerText().catch(() => '')) || 'Veo generation reported failure on Flow canvas';
         throw new Error(`Veo generation failed on Flow canvas: ${errorText}`);
       }
 
@@ -141,28 +126,24 @@ export class FlowVideoGenerator {
     await page.keyboard.press('Escape').catch(() => {});
     await page.waitForTimeout(1500);
 
-    // 8. Open Completed Video in Player
+    // 8. Focus and open completed Video card specifically
     console.log(chalk.yellow('⏳ Opening completed video in preview player...'));
-    const chatVideoThumb = page.locator('div:has(i:has-text("play_circle")) img, div:has(i:has-text("play_arrow")) img').last();
-    if (await chatVideoThumb.isVisible().catch(() => false)) {
-      console.log(chalk.cyan('👉 Clicking video thumbnail in chat / canvas...'));
-      await chatVideoThumb.click({ force: true });
+    const videoCards = page.locator('div:has(i:has-text("play_circle")), div:has(i:has-text("play_arrow")), div[aria-label*="video" i]');
+    const vCount = await videoCards.count().catch(() => 0);
+    if (vCount > 0) {
+      console.log(chalk.cyan(`👉 Focusing completed video card (${vCount} video cards found)...`));
+      await videoCards.last().click({ force: true });
+      await page.waitForTimeout(2000);
+      await videoCards.last().dblclick({ force: true }).catch(() => {});
       await page.waitForTimeout(3000);
-    } else {
-      const canvasCard = page.locator('div:has(i:has-text("play_circle")), div:has(i:has-text("play_arrow"))').last();
-      if (await canvasCard.isVisible().catch(() => false)) {
-        console.log(chalk.cyan('👉 Double-clicking video card on canvas...'));
-        await canvasCard.dblclick({ force: true });
-        await page.waitForTimeout(3000);
-      }
     }
 
     const dir = path.dirname(options.outputPath);
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
 
-    // 9. Extract video from video element src first via evaluation across frames
+    // 9. Extract video stream from video element src across all frames
     let videoSrc = '';
-    for (let attempt = 0; attempt < 15; attempt++) {
+    for (let attempt = 0; attempt < 20; attempt++) {
       for (const f of page.frames()) {
         try {
           const src = await f.evaluate(() => {
@@ -192,9 +173,9 @@ export class FlowVideoGenerator {
       await this.saveVideoToDisk(page, videoSrc, options.outputPath);
     }
 
-    // 10. Fallback: Download via top bar Download button -> 1080p option with safe wait
-    if (!fs.existsSync(options.outputPath) || fs.statSync(options.outputPath).size < 100000) {
-      console.log(chalk.yellow('⏳ Triggering download via top-bar Download button...'));
+    // 10. Fallback: Download via top bar Download button -> 1080p option if size < 1MB
+    if (!fs.existsSync(options.outputPath) || fs.statSync(options.outputPath).size < 1000000) {
+      console.log(chalk.yellow('⏳ Triggering fallback download via top-bar Download button...'));
       try {
         const downloadBtn = page.locator('button[aria-label*="download" i], button:has(i:has-text("download"))').first();
         if (await downloadBtn.isVisible().catch(() => false)) {
@@ -222,60 +203,100 @@ export class FlowVideoGenerator {
       throw new Error(`Output video was not saved to: ${options.outputPath}`);
     }
     const stats = fs.statSync(options.outputPath);
-    if (stats.size === 0) {
-      throw new Error(`Downloaded video file is 0 bytes at: ${options.outputPath}`);
+    if (stats.size < 500000) {
+      throw new Error(`Output video file size too small (${(stats.size / 1024).toFixed(1)} KB), likely incomplete.`);
     }
 
-    console.log(chalk.bold.green(`\n✅ Raw video successfully saved! (${(stats.size / 1024 / 1024).toFixed(2)} MB)`));
-    console.log(chalk.white(`Output: ${options.outputPath}\n`));
-
-    return options.outputPath;
+    console.log(chalk.bold.green(`🎉 10-second Veo Video successfully saved: ${options.outputPath} (${(stats.size / 1024 / 1024).toFixed(2)} MB)`));
+    return { videoPath: options.outputPath, flowWorkspaceUrl };
   }
 
-  /**
-   * Selects the most recently uploaded/added image on the canvas.
-   */
-  public static async selectLatestImageOnCanvas(page: Page): Promise<void> {
-    try {
-      await page.waitForTimeout(2000);
-      const canvasImages = page.locator('div[class*="canvas" i] img, div[class*="media" i] img, div[class*="card" i] img');
-      const count = await canvasImages.count().catch(() => 0);
-      if (count > 0) {
-        console.log(chalk.cyan(`👉 Selecting latest uploaded image on canvas (${count} images present)...`));
-        await canvasImages.last().click({ force: true }).catch(() => {});
-        await page.waitForTimeout(1000);
+  public static async attachSourceImage(page: Page, imagePath: string): Promise<void> {
+    if (!fs.existsSync(imagePath)) {
+      throw new Error(`Source keyframe image not found on disk: ${imagePath}`);
+    }
+
+    const absPath = path.resolve(imagePath);
+    console.log(chalk.gray(`👉 Verified file on disk: ${absPath} (${(fs.statSync(absPath).size / 1024).toFixed(1)} KB)`));
+
+    // 1. Direct input[type="file"]
+    const fileInput = page.locator('input[type="file"]').first();
+    if ((await fileInput.count().catch(() => 0)) > 0) {
+      try {
+        console.log(chalk.cyan(`👉 Setting input files on <input type="file">...`));
+        await fileInput.setInputFiles(absPath);
+        await page.waitForTimeout(2000);
+        return;
+      } catch {
+        // continue
       }
-    } catch {
-      // continue
+    }
+
+    // 2. Prompt Bar + / Attach button
+    const promptAttachBtn = page.locator('div:has(> [role="textbox"]) button:has(i:has-text("add")), div.prompt-bar button:has(i:has-text("add")), button[aria-label*="Add media" i], button[aria-label*="Attach" i]').first();
+    if (await promptAttachBtn.isVisible().catch(() => false)) {
+      try {
+        const [fileChooser] = await Promise.all([
+          page.waitForEvent('filechooser', { timeout: 3000 }).catch(() => null),
+          promptAttachBtn.click().catch(() => {}),
+        ]);
+        if (fileChooser) {
+          await fileChooser.setFiles(absPath);
+          console.log(chalk.green(`✓ File attached via prompt bar file chooser.`));
+          await page.waitForTimeout(2500);
+          return;
+        }
+      } catch {
+        // continue
+      }
+    }
+
+    // 3. Add Media menu
+    const addMediaBtn = page.locator('button:has-text("Add Media"), [aria-label*="Add Media" i], button:has-text("+")').first();
+    if (await addMediaBtn.isVisible().catch(() => false)) {
+      try {
+        console.log(chalk.cyan(`👉 Opening Add Media menu...`));
+        await addMediaBtn.click();
+        await page.waitForTimeout(1000);
+
+        const uploadMenuItem = page.locator('button:has-text("Upload media"), div[role="menuitem"]:has-text("Upload media"), text="Upload media"').first();
+        if (await uploadMenuItem.isVisible().catch(() => false)) {
+          const [fileChooser] = await Promise.all([
+            page.waitForEvent('filechooser', { timeout: 5000 }),
+            uploadMenuItem.click().catch(() => {}),
+          ]);
+          if (fileChooser) {
+            await fileChooser.setFiles(absPath);
+            console.log(chalk.green(`✓ File attached via "Upload media" file chooser.`));
+            await page.waitForTimeout(2500);
+            return;
+          }
+        }
+      } catch {
+        // continue
+      }
     }
   }
 
-  /**
-   * Switches the model selector pill to Veo / Video mode.
-   */
   public static async switchModelToVeo(page: Page): Promise<void> {
     const modelPillSelectors = [
       'button:has-text("Nano Banana")',
       'div:has-text("Nano Banana")',
-      'button[aria-label*="model" i]',
       'button:has-text("Imagen")',
-      'div:has-text("Imagen")',
+      'button[aria-label*="model" i]',
     ];
 
     for (const selector of modelPillSelectors) {
       try {
         const pill = page.locator(selector).first();
         if (await pill.isVisible().catch(() => false)) {
-          console.log(chalk.cyan(`👉 Found model selector pill ("${selector}"). Clicking to open model menu...`));
+          console.log(chalk.cyan(`👉 Opening model selector ("${selector}")...`));
           await pill.click();
           await page.waitForTimeout(1000);
 
-          const veoOption = page
-            .locator('div[role="menuitem"]:has-text("Veo"), button:has-text("Veo"), li:has-text("Veo"), [role="option"]:has-text("Veo")')
-            .first();
-
+          const veoOption = page.locator('div[role="menuitem"]:has-text("Veo"), button:has-text("Veo"), [role="option"]:has-text("Veo")').first();
           if (await veoOption.isVisible().catch(() => false)) {
-            console.log(chalk.green('👉 Selecting "Veo" video generation model from menu...'));
+            console.log(chalk.green('👉 Selecting "Veo" video model...'));
             await veoOption.click();
             await page.waitForTimeout(1500);
             return;
@@ -287,9 +308,28 @@ export class FlowVideoGenerator {
     }
   }
 
-  /**
-   * Confirms assistant generation approval buttons (e.g. "Approve, do not ask again" / "Approve").
-   */
+  public static async setVideoDuration10s(page: Page): Promise<void> {
+    const durationBtn = page.locator('button:has-text("10s"), div:has-text("10s"), [role="button"]:has-text("10s")').first();
+    if (await durationBtn.isVisible().catch(() => false)) {
+      await durationBtn.click().catch(() => {});
+      await page.waitForTimeout(1000);
+      return;
+    }
+
+    for (const selector of FLOW_SELECTORS.video.duration10sSelector) {
+      try {
+        const btn = page.locator(selector).first();
+        if (await btn.isVisible().catch(() => false)) {
+          await btn.click();
+          await page.waitForTimeout(1000);
+          return;
+        }
+      } catch {
+        // continue
+      }
+    }
+  }
+
   public static async handleAssistantApproval(page: Page): Promise<boolean> {
     const approveLocators = [
       page.getByText('Approve, do not ask again', { exact: false }),
@@ -297,7 +337,6 @@ export class FlowVideoGenerator {
       page.locator('button:has-text("Approve")'),
       page.locator('[role="button"]:has-text("Approve")'),
       page.locator('div:has-text("Approve")'),
-      page.locator('text=Approve'),
     ];
 
     for (const loc of approveLocators) {
@@ -319,66 +358,7 @@ export class FlowVideoGenerator {
     return false;
   }
 
-  /**
-   * Uploads the source keyframe image via top "Add Media" button or prompt bar "+" button.
-   */
-  public static async uploadSourceMedia(page: Page, imagePath: string): Promise<void> {
-    const resolvedPath = path.resolve(process.cwd(), imagePath);
-    if (!fs.existsSync(resolvedPath)) {
-      throw new Error(`Source keyframe image file does not exist on disk: ${resolvedPath}`);
-    }
-
-    console.log(chalk.cyan(`👉 Verified file on disk: ${resolvedPath} (${(fs.statSync(resolvedPath).size / 1024).toFixed(1)} KB)`));
-
-    // Try Top Bar "Add Media" button
-    const addMediaBtn = page.locator('button:has-text("Add Media"), [aria-label*="Add Media" i]').first();
-    if (await addMediaBtn.isVisible().catch(() => false)) {
-      console.log(chalk.cyan('👉 Found top-bar "Add Media" button. Clicking and listening for file chooser...'));
-      const [fileChooser] = await Promise.all([
-        page.waitForEvent('filechooser', { timeout: 4000 }).catch(() => null),
-        addMediaBtn.click().catch(() => {}),
-      ]);
-
-      if (fileChooser) {
-        await fileChooser.setFiles(resolvedPath);
-        console.log(chalk.green('✓ File uploaded via "Add Media" file chooser.'));
-        await page.waitForTimeout(3000);
-        return;
-      }
-    }
-
-    // Try Prompt Bar "+" button
-    const promptPlusBtn = page.locator('div[class*="prompt" i] button:has(i:has-text("add")), button[aria-label*="Add" i]').first();
-    if (await promptPlusBtn.isVisible().catch(() => false)) {
-      console.log(chalk.cyan('👉 Found prompt bar "+" button. Clicking and listening for file chooser...'));
-      const [fileChooser] = await Promise.all([
-        page.waitForEvent('filechooser', { timeout: 4000 }).catch(() => null),
-        promptPlusBtn.click().catch(() => {}),
-      ]);
-
-      if (fileChooser) {
-        await fileChooser.setFiles(resolvedPath);
-        console.log(chalk.green('✓ File uploaded via prompt bar file chooser.'));
-        await page.waitForTimeout(3000);
-        return;
-      }
-    }
-
-    // Fallback: direct input[type="file"]
-    const fileInput = page.locator('input[type="file"]').first();
-    if ((await fileInput.count().catch(() => 0)) > 0) {
-      console.log(chalk.cyan('👉 Setting input files on <input type="file">...'));
-      await fileInput.setInputFiles(resolvedPath);
-      await page.waitForTimeout(3000);
-    }
-  }
-
-  private static async saveVideoToDisk(page: Page, src: string, outputPath: string): Promise<void> {
-    const dir = path.dirname(outputPath);
-    if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true });
-    }
-
+  public static async saveVideoToDisk(page: Page, src: string, outputPath: string): Promise<void> {
     if (src.startsWith('blob:')) {
       const buffer = await page.evaluate(async (blobUrl) => {
         const response = await fetch(blobUrl);

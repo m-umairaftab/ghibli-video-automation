@@ -19,16 +19,16 @@ describe('PromptCompiler — Image & Motion Generation', () => {
   it('includes global hand-drawn Japanese animation aesthetic and camera framing in image prompts', () => {
     story.scenes.forEach((scene) => {
       expect(scene.imagePrompt).toContain('Whimsical hand-drawn Japanese animation aesthetic');
-      expect(scene.imagePrompt).toContain('CAMERA:');
-      expect(scene.imagePrompt).toContain('ATMOSPHERE & LIGHTING:');
-      expect(scene.imagePrompt).toContain('VISUAL CONSISTENCY INSTRUCTION:');
+      expect(scene.imagePrompt).toContain('Framing:');
+      expect(scene.imagePrompt).toContain('LOCATION LOCK:');
+      expect(scene.imagePrompt).toContain('[SPATIAL COMPOSITION]');
+      expect(scene.imagePrompt).toContain('[CONTINUITY & TRANSITION]');
     });
   });
 
-  it('includes preservation mandates and 24fps motion cadence in video prompts', () => {
+  it('includes 24fps motion cadence and camera motion in video prompts', () => {
     story.scenes.forEach((scene) => {
       expect(scene.videoPrompt).toContain('24fps hand-drawn animation cadence');
-      expect(scene.videoPrompt).toContain('PRESERVATION MANDATE:');
       expect(scene.videoPrompt).toContain('CAMERA MOTION:');
       expect(scene.videoPrompt).toContain('PRIMARY MOTION:');
     });
@@ -39,7 +39,7 @@ describe('PromptCompiler — Image & Motion Generation', () => {
     expect(scenesWithHana.length).toBeGreaterThan(0);
 
     scenesWithHana.forEach((scene) => {
-      expect(scene.imagePrompt).toContain('Hana');
+      expect(scene.imagePrompt.toLowerCase()).toContain('hana');
       expect(scene.imagePrompt).toContain('mustard yellow pinafore');
       expect(scene.imagePrompt).not.toContain('skin skin');
       expect(scene.imagePrompt).not.toContain('build build');

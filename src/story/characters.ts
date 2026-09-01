@@ -1,4 +1,6 @@
+import * as path from 'path';
 import { Character, CharacterSchema } from '../core/types.js';
+import { GHIBLI_STYLE_PROMPT_PREFIX } from '../core/config.js';
 
 export class CharacterRegistry {
   private characters: Map<string, Character> = new Map();
@@ -46,6 +48,14 @@ export class CharacterRegistry {
   }
 
   /**
+   * Returns the standardized disk path for a character's master reference image.
+   */
+  public getReferenceImagePath(charId: string, projectDir: string): string {
+    const char = this.get(charId);
+    return path.join(projectDir, 'characters', `${char.id}.png`);
+  }
+
+  /**
    * Helper to generate a clean, natural canonical description string without word duplication.
    */
   public static buildCanonicalDescription(
@@ -59,5 +69,25 @@ export class CharacterRegistry {
         ? `, wearing ${appearance.accessories.join(', ')}`
         : '';
     return `${name} (${role}), a ${appearance.age} ${appearance.gender} with a ${appearance.bodyType}, ${appearance.skinTone}, ${appearance.face}, and ${appearance.hair}. Dressed in ${appearance.clothing}${accessoriesStr}. Visual signature: ${visualSignature}.`;
+  }
+
+  /**
+   * Builds a master character reference model sheet prompt.
+   */
+  public static buildMasterReferencePrompt(char: Character): string {
+    const canonicalDesc =
+      char.canonicalDescription && char.canonicalDescription.trim().length > 0
+        ? char.canonicalDescription
+        : this.buildCanonicalDescription(char.name, char.role, char.appearance, char.visualSignature);
+
+    return [
+      GHIBLI_STYLE_PROMPT_PREFIX,
+      `MASTER CHARACTER MODEL SHEET & VISUAL IDENTITY REFERENCE:`,
+      `CHARACTER IDENTITY: ${char.name} (${char.role})`,
+      `CANONICAL APPEARANCE & WARDROBE: ${canonicalDesc}`,
+      `COMPOSITION & FRAMING: Single character model sheet showing full-body and medium portrait angle centered against a completely plain, neutral light-cream studio background. Absolutely zero other characters. No complex outdoor or indoor background scenery. Pure clean character turnaround model sheet.`,
+      `LIGHTING & ANIME CEL STYLE: Soft even studio lighting, crystal clear hand-drawn anime cel linework, authentic Studio Ghibli character design.`,
+      `STRICT CHARACTER IDENTITY LOCK: Exact facial proportions, exact hairstyle, exact skin tone, exact clothing layers, fabrics and colors, exact body build and age. Master reference anchor for character consistency across all scenes.`,
+    ].join('\n\n');
   }
 }

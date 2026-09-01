@@ -19,6 +19,8 @@ export const CharacterSchema = z.object({
   personality: z.array(z.string()).default([]),
   visualSignature: z.string().min(1, 'Visual signature required'),
   canonicalDescription: z.string().min(1, 'Canonical description required'),
+  referenceImagePath: z.string().optional(),
+  masterPrompt: z.string().optional(),
 });
 
 export type Character = z.infer<typeof CharacterSchema>;
@@ -34,6 +36,8 @@ export const LocationSchema = z.object({
   colorPalette: z.string().min(1, 'Color palette required'),
   visualSignature: z.string().min(1, 'Visual signature required'),
   canonicalDescription: z.string().min(1, 'Canonical description required'),
+  referenceImagePath: z.string().optional(),
+  masterPrompt: z.string().optional(),
 });
 
 export type Location = z.infer<typeof LocationSchema>;
@@ -42,6 +46,7 @@ export const CameraSchema = z.object({
   shotType: z.string().min(1, 'Shot type required'),
   movement: z.string().min(1, 'Movement required'),
   angle: z.string().min(1, 'Angle required'),
+  position: z.string().optional(),
 });
 
 export const DialogueSchema = z.object({
@@ -55,7 +60,33 @@ export const ContinuitySchema = z.object({
   weather: z.string().default('clear'),
   activeProps: z.array(z.string()).default([]),
   characterState: z.string().default('calm'),
+  clothingState: z.string().optional(),
+  lightingConditions: z.string().optional(),
+  previousSceneReferencePath: z.string().optional(),
+  requiredVisualChanges: z.string().optional(),
+  negativeConstraints: z.array(z.string()).optional(),
 });
+
+export const StructuredScenePromptSchema = z.object({
+  subject: z.string().min(1),
+  action: z.string().min(1),
+  shotType: z.string().min(1),
+  cameraPosition: z.string().min(1),
+  cameraMovement: z.string().min(1),
+  environment: z.string().min(1),
+  timeOfDay: z.string().min(1),
+  lighting: z.string().min(1),
+  foreground: z.string().min(1),
+  midground: z.string().min(1),
+  background: z.string().min(1),
+  characterContinuity: z.string().min(1),
+  clothingContinuity: z.string().min(1),
+  previousSceneContinuity: z.string().min(1),
+  requiredVisualChanges: z.string().min(1),
+  negativeContinuityConstraints: z.string().min(1),
+});
+
+export type StructuredScenePrompt = z.infer<typeof StructuredScenePromptSchema>;
 
 export const SceneSchema = z.object({
   sceneNumber: z.number().int().positive('Scene number must be >= 1'),
@@ -71,6 +102,8 @@ export const SceneSchema = z.object({
   asmr: z.array(z.string()).min(1, 'At least one ASMR cue required'),
   isAerial: z.boolean().default(false),
   continuity: ContinuitySchema.optional(),
+  structuredPrompt: StructuredScenePromptSchema.optional(),
+  referenceImagePaths: z.array(z.string()).default([]),
   imagePrompt: z.string().min(1, 'Image prompt required'),
   videoPrompt: z.string().min(1, 'Video prompt required'),
 });
