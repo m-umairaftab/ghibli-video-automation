@@ -610,52 +610,55 @@ export class FlowImageGenerator {
   /**
    * The assistant asks "kick off this generation, costing N credits?" with
    * Approve / "Approve, do not ask again" / Reject rows (the "Confirm before
-   * generating" setting defaults to Always). Click the NEWEST such prompt —
-   * older, already-resolved ones linger in the transcript and clicking those is
-   * a no-op — preferring "do not ask again" so the rest of the run stops
-   * prompting. Returns true if it clicked something.
+   * generating" setting is normally forced to Never by setAgentAutoGenerate, but
+   * a stray prompt still slips through occasionally). Click the NEWEST such
+   * prompt — older, already-resolved ones linger in the transcript and clicking
+   * those is a no-op — and strongly prefer "do not ask again" so it stops for
+   * the rest of the run. The rows aren't <button>s, so match on text and click
+   * the nearest clickable ancestor. Returns true if it clicked something.
    */
   public static async handleAssistantApproval(page: Page): Promise<boolean> {
-    const rowSelectors = [
-      'button:has-text("Approve, do not ask again")',
-      '[role="button"]:has-text("Approve, do not ask again")',
-      '[role="menuitem"]:has-text("Approve, do not ask again")',
-      'button:has-text("Approve")',
-      '[role="button"]:has-text("Approve")',
-      '[role="menuitem"]:has-text("Approve")',
-      'button:has-text("Confirm")',
-      'button:has-text("Yes, generate")',
+    const byText = [
+      page.getByText('Approve, do not ask again', { exact: true }),
+      page.getByText(/^approve,?\s*don'?t ask again$/i),
+      page.getByText('Approve', { exact: true }),
+      page.getByText('Confirm', { exact: true }),
     ];
 
-    for (const selector of rowSelectors) {
-      const loc = page.locator(selector);
+    for (const loc of byText) {
       const n = await loc.count().catch(() => 0);
       if (n === 0) continue;
       const el = loc.last();
       if (!(await el.isVisible().catch(() => false))) continue;
 
-      console.log(chalk.bold.green(`👉 Approving generation ("${selector.replace(/:has-text.*/, '')}")...`));
+      const label = (await el.innerText().catch(() => 'confirm')).replace(/\s+/g, ' ').trim();
+      console.log(chalk.bold.green(`👉 Approving generation ("${label}")...`));
       await el.scrollIntoViewIfNeeded().catch(() => {});
-      await el.click().catch(() => {});
-      await page.waitForTimeout(1200);
+      // The label sits inside a clickable row/menuitem — click that, not the span.
+      const handle = await el.elementHandle().catch(() => null);
+      if (handle) {
+        await page
+          .evaluate((node) => {
+            const box = (node as HTMLElement).closest(
+              'button,[role="button"],[role="menuitem"],[role="menuitemradio"],li,[data-testid]'
+            ) as HTMLElement | null;
+            (box || (node as HTMLElement)).click();
+          }, handle)
+          .catch(() => {});
+      } else {
+        await el.click().catch(() => {});
+      }
+      await page.waitForTimeout(1300);
 
-      // If the "costing N credits" prompt is still up, click the button box hard.
+      // If the "costing N credits" prompt is still up, fall back to a plain click.
       const stillAsking = await page
         .locator('text=/costing \\d+ credits|kick off this|would you like me to generate/i')
         .last()
         .isVisible()
         .catch(() => false);
       if (stillAsking) {
-        const handle = await el.elementHandle().catch(() => null);
-        if (handle) {
-          await page
-            .evaluate((node) => {
-              const btn = (node as HTMLElement).closest('button,[role="button"],[role="menuitem"]') as HTMLElement | null;
-              (btn || (node as HTMLElement)).click();
-            }, handle)
-            .catch(() => {});
-          await page.waitForTimeout(1200);
-        }
+        await el.click({ force: true }).catch(() => {});
+        await page.waitForTimeout(1200);
       }
       return true;
     }
