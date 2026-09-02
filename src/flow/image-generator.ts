@@ -602,13 +602,21 @@ export class FlowImageGenerator {
         }
       }
 
+      // "Select voice" only appears as a distinct confirm step when the list
+      // wasn't already narrowed to one row — click it if present, but don't
+      // treat its absence as failure: a search that matches a single exact
+      // preset can attach directly on row-click.
       const selectBtn = page.locator(FLOW_SELECTORS.voice.selectVoiceButton.join(', ')).first();
       if (await selectBtn.isVisible().catch(() => false)) {
         await selectBtn.click().catch(() => {});
         await page.waitForTimeout(1200);
+      }
+
+      const chip = page.locator(FLOW_SELECTORS.voice.voiceChip.join(', ')).first();
+      if (await chip.isVisible().catch(() => false)) {
         console.log(chalk.green(`✓ Voice "${name}" attached.`));
       } else {
-        console.log(chalk.yellow(`⚠️  No "Select voice" confirmation button found for "${name}" — skipping.`));
+        console.log(chalk.yellow(`⚠️  Could not confirm voice "${name}" was attached (no chip found) — continuing without it.`));
         await page.keyboard.press('Escape').catch(() => {});
       }
     }

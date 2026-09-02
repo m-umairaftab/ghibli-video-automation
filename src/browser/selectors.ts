@@ -81,11 +81,19 @@ export const FLOW_SELECTORS = {
       'button[aria-label*="send message" i]',
       'form button[type="submit"]',
     ],
+    // "add_2" is the composer's OWN attach icon (opens the rich asset picker
+    // with Images/Videos/Voices/Characters/... tabs + search). Plain "add" is
+    // the unrelated top-toolbar "Add Media" button (opens a small Upload
+    // media/Create Character/Create Scene dropdown, no Voices tab) — it must
+    // stay LOWER priority here, or callers that need the rich picker (e.g.
+    // attachVoiceReferences) silently open the wrong one. attachReferenceImages
+    // still works either way since it falls back to a direct file-input
+    // lookup, but should still prefer the correct control.
     attachMediaButton: [
       'button[aria-label*="Add media" i]',
       'button[aria-label*="Attach" i]',
-      'button:has(i:text-is("add"))',
       'button:has(i:text-is("add_2"))',
+      'button:has(i:text-is("add"))',
       'button:has-text("+")',
       'input[type="file"]',
     ],
@@ -148,7 +156,16 @@ export const FLOW_SELECTORS = {
     // the preset is tuned toward that character's actual age/tone instead of
     // relying on the base preset name alone.
     performanceTextarea: ['textarea[placeholder*="Describe how your character" i]', 'textarea[placeholder*="voice sounds" i]'],
+    // "Select voice" only shows as a distinct confirm step when the Voices
+    // list isn't already narrowed to a single row; searching an exact preset
+    // name can attach it directly on row-click with no separate button —
+    // click this if present, but voiceChip is the real success signal.
     selectVoiceButton: ['button:has-text("Select voice")'],
+    // The attached-voice chip in the composer (Material icon ligature
+    // "voice_selection") — checked after selection to confirm the voice
+    // genuinely attached, regardless of whether a "Select voice" button
+    // appeared.
+    voiceChip: ['i:text-is("voice_selection")'],
   },
 
   // Image-to-Video & Animation Actions

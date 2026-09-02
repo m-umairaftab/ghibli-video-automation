@@ -93,6 +93,19 @@ describe('StoryCompiler prompt compilation', () => {
     expect(imagePrompt).toContain('LOCATION LOCK:');
   });
 
+  it('names every accessory in an explicit MUST-KEEP clause (the collar/bell class of detail models tend to drop)', () => {
+    const scene = story.scenes.find((s) => s.characterIds.includes('char_hana'))!;
+    const imagePrompt = StoryCompiler.compileImagePrompt(scene, story, charRegistry, locRegistry);
+    expect(imagePrompt).toContain('Every listed accessory (cherry-red rain boots) MUST be visibly present and unchanged');
+  });
+
+  it('omits the accessory MUST-KEEP clause for a character with no accessories', () => {
+    const noAccessories = new CharacterRegistry(story.characters.map((c) => (c.id === 'char_hana' ? { ...c, appearance: { ...c.appearance, accessories: [] } } : c)));
+    const scene = story.scenes.find((s) => s.characterIds.includes('char_hana'))!;
+    const imagePrompt = StoryCompiler.compileImagePrompt(scene, story, noAccessories, locRegistry);
+    expect(imagePrompt).not.toContain('MUST be visibly present');
+  });
+
   it('marks scenes with no characters as environmental-only', () => {
     const scene = story.scenes.find((s) => s.characterIds.length === 0)!;
     const imagePrompt = StoryCompiler.compileImagePrompt(scene, story, charRegistry, locRegistry);
@@ -134,6 +147,20 @@ describe('StoryCompiler prompt compilation', () => {
     expect(openIdx).toBeGreaterThanOrEqual(0);
     expect(actionIdx).toBeGreaterThan(openIdx);
     expect(endIdx).toBeGreaterThan(actionIdx);
+  });
+
+  it('includes a PACING CONTINUITY instruction naming the previous scene\'s ending so speed/energy matches across the cut', () => {
+    const scene = story.scenes[2]; // has previousSceneEnding
+    const videoPrompt = StoryCompiler.compileVideoPrompt(scene, charRegistry);
+    expect(videoPrompt).toContain('PACING CONTINUITY');
+    expect(videoPrompt).toContain(scene.transition.previousSceneEnding!);
+    expect(videoPrompt).toContain('do not reset to a default pace');
+  });
+
+  it('omits PACING CONTINUITY for the opening scene (no previous scene to match)', () => {
+    const scene = story.scenes[0]; // first scene, no previousSceneEnding
+    const videoPrompt = StoryCompiler.compileVideoPrompt(scene, charRegistry);
+    expect(videoPrompt).not.toContain('PACING CONTINUITY');
   });
 
   it('omits the DIALOGUE block for a scene with no dialogue lines', () => {

@@ -169,12 +169,21 @@ export class StoryCompiler {
     if (activeChars.length > 0) {
       const charLocks = activeChars.map((char) => {
         const accessoriesStr = char.appearance.accessories.length > 0 ? `, wearing ${char.appearance.accessories.join(', ')}` : '';
+        // Accessories are the most commonly dropped detail in independent
+        // generations (a reference image alone doesn't reliably carry a
+        // small detail like a collar/bell across a new render) — naming each
+        // one again here, as an explicit MUST-KEEP list, is the strongest
+        // lever available without a vision-capable check.
+        const accessoryLock =
+          char.appearance.accessories.length > 0
+            ? ` Every listed accessory (${char.appearance.accessories.join(', ')}) MUST be visibly present and unchanged — do not omit, hide, shrink, or redesign any of them.`
+            : '';
         return [
           `[CHARACTER LOCK: ${char.name.toUpperCase()} (${char.role.toUpperCase()})]`,
           `Preserve exact character identity: ${char.appearance.age} ${char.appearance.gender}, ${char.appearance.face}, ${char.appearance.hair}, ${char.appearance.skinTone}.`,
           `Exact clothing: ${char.appearance.clothing}${accessoriesStr}.`,
           `Visual signature: ${char.visualSignature}.`,
-          `STRICT CHARACTER LOCK: Maintain exact facial structure, hairstyle, eye shape, and clothing colors. Do NOT redesign, age, de-age, recolor clothing, or alter body proportions.`,
+          `STRICT CHARACTER LOCK: Maintain exact facial structure, hairstyle, eye shape, fur/skin coloring, and clothing colors. Do NOT redesign, age, de-age, recolor, lighten, darken, or alter body proportions.${accessoryLock}`,
         ].join('\n');
       });
       parts.push(charLocks.join('\n\n'));
@@ -266,6 +275,25 @@ export class StoryCompiler {
         `3. Concludes on: ${scene.transition.currentSceneEnding}`,
       ].join('\n')
     );
+
+    // Pacing continuity, not just narrative continuity: an independent
+    // generation has no memory of how fast motion was moving at the end of
+    // the previous shot, so it defaults to its own pacing — the visible
+    // result is a jarring speed mismatch across the cut (e.g. a character
+    // ambling in one clip, then bursting through the doorway at the start of
+    // the next). Naming the prior clip's ending action again here, with an
+    // explicit instruction to match its speed, is authored discipline
+    // (Claude should describe pace/speed in transition text, not just
+    // action) reinforced by this standing prompt instruction.
+    if (scene.transition.previousSceneEnding) {
+      parts.push(
+        [
+          `PACING CONTINUITY:`,
+          `The previous shot ended with: ${scene.transition.previousSceneEnding}`,
+          `This shot must continue at THAT SAME speed and energy — do not reset to a default pace. If the previous motion was slow/hesitant, open slow/hesitant; if it was quick/urgent, open quick/urgent. Only change speed where the action itself (${scene.transition.currentSceneAction}) calls for a deliberate shift.`,
+        ].join('\n')
+      );
+    }
 
     parts.push(`SUPPORTING MOTION DETAIL:\n${scene.motionPrompt}`);
 
