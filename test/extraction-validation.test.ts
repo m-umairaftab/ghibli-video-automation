@@ -4,22 +4,25 @@ import * as fs from 'fs';
 import * as crypto from 'crypto';
 import { FlowImageGenerator } from '../src/flow/image-generator.js';
 
+/**
+ * Generation-specific identity tracking. Flow's canvas accumulates every
+ * generation in a project, so extraction keys off the stable
+ * `media.getMediaUrlRedirect?name=<uuid>` id and only considers assets that
+ * were NOT present before the prompt was submitted — then still hash-guards the
+ * downloaded bytes against attached references and previously-generated scenes.
+ */
 describe('Generation-Specific Identity Tracking (Extraction Validation)', () => {
   const tempDir = path.resolve(__dirname, '../.test-extraction-tmp');
   const projectDir = path.join(tempDir, 'projects', 'test-pipeline-3-scenes');
   const scenesDir = path.join(projectDir, 'scenes');
 
   beforeEach(() => {
-    if (fs.existsSync(tempDir)) {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    }
+    if (fs.existsSync(tempDir)) fs.rmSync(tempDir, { recursive: true, force: true });
     fs.mkdirSync(scenesDir, { recursive: true });
   });
 
   afterEach(() => {
-    if (fs.existsSync(tempDir)) {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    }
+    if (fs.existsSync(tempDir)) fs.rmSync(tempDir, { recursive: true, force: true });
     vi.restoreAllMocks();
   });
 
@@ -30,194 +33,88 @@ describe('Generation-Specific Identity Tracking (Extraction Validation)', () => 
     return crypto.createHash('sha256').update(content).digest('hex');
   };
 
-  it('Hash Rejection Rule: should reject candidates byte-identical to any attached reference', async () => {
-    const refPath = path.join(tempDir, 'ref.png');
-    const refHash = createDummyImage(refPath, 'dummy-reference-content');
-
-    const outputPath = path.join(scenesDir, 'scene-01', 'image.png');
-    
-    // Create a mock page
-    const mockPage = {
+  /** A page mock where nothing is ever "busy" and no decline text is present. */
+  function makePage() {
+    return {
       frames: () => [],
-      waitForTimeout: vi.fn(),
-      locator: vi.fn().mockImplementation((selector: string) => {
-        const mockLocator = {
-          count: vi.fn().mockResolvedValue(1),
-          first: vi.fn().mockReturnValue({
-            isVisible: vi.fn().mockImplementation(() => {
-              if (selector.includes('progress_activity') || selector.includes('progressbar')) return Promise.resolve(true);
-              if (selector.includes('stop')) return Promise.resolve(false);
-              return Promise.resolve(false);
-            }),
-            click: vi.fn(),
-            fill: vi.fn(),
-            press: vi.fn(),
-            getAttribute: vi.fn().mockResolvedValue('http://dummy/candidate.png'),
-          }),
-          nth: vi.fn().mockImplementation(() => mockLocator),
-          locator: vi.fn().mockImplementation(() => mockLocator),
-        };
-        return mockLocator;
-      }),
-      url: () => 'http://dummy',
+      waitForTimeout: vi.fn().mockResolvedValue(undefined),
       keyboard: { press: vi.fn().mockResolvedValue(undefined) },
+      url: () => 'https://labs.google/fx/tools/flow/project/abc',
+      locator: vi.fn().mockReturnValue({ first: () => ({ isVisible: vi.fn().mockResolvedValue(false) }) }),
     } as any;
+  }
 
-    vi.spyOn(FlowImageGenerator, 'enterCreationWorkspace').mockResolvedValue("http://dummy");
+  /**
+   * Stubs the browser-driving helpers and makes `collectGeneratedMediaMap`
+   * report one pre-existing asset, then (from the 2nd call on) one new asset
+   * `new-asset` whose bytes `saveImageToDisk` writes as `savedContent`.
+   */
+  function stubGeneration(savedContent: string) {
+    vi.spyOn(FlowImageGenerator, 'enterCreationWorkspace').mockResolvedValue('https://labs.google/fx/tools/flow/project/abc');
     vi.spyOn(FlowImageGenerator, 'verifyNoBillingModals').mockResolvedValue();
     vi.spyOn(FlowImageGenerator, 'switchModelToImage').mockResolvedValue();
     vi.spyOn(FlowImageGenerator, 'attachReferenceImages').mockResolvedValue();
-    vi.spyOn(FlowImageGenerator, 'findInputAcrossFrames').mockResolvedValue({
-      element: { click: vi.fn(), fill: vi.fn(), press: vi.fn() } as any,
-      frame: { page: () => mockPage, locator: vi.fn().mockReturnValue({ first: vi.fn().mockReturnValue({ isVisible: vi.fn().mockResolvedValue(false) }) }) } as any
-    });
     vi.spyOn(FlowImageGenerator, 'handleAssistantApproval').mockResolvedValue(false);
-    
-    // Simulate finding a new image that is identical to the reference
-    let collectCalls = 0;
-    vi.spyOn(FlowImageGenerator, 'collectVisibleImageSrcs').mockImplementation(async () => {
-      collectCalls++;
-      if (collectCalls === 1) return ['http://dummy/initial.png'];
-      return ['http://dummy/initial.png', 'http://dummy/candidate.png'];
+    vi.spyOn(FlowImageGenerator, 'submitPrompt').mockResolvedValue();
+    vi.spyOn(FlowImageGenerator as any, 'findInputAcrossFrames').mockResolvedValue({
+      element: { click: vi.fn(), fill: vi.fn(), press: vi.fn() },
+      frame: {},
     });
 
-    vi.spyOn(FlowImageGenerator, 'saveImageToDisk').mockImplementation(async (page, src, outPath) => {
+    let calls = 0;
+    vi.spyOn(FlowImageGenerator, 'collectGeneratedMediaMap').mockImplementation(async () => {
+      calls++;
+      const m = new Map<string, string>();
+      m.set('pre-existing', 'https://labs.google/fx/api/trpc/media.getMediaUrlRedirect?name=pre-existing');
+      if (calls >= 2) {
+        m.set('new-asset', 'https://labs.google/fx/api/trpc/media.getMediaUrlRedirect?name=new-asset');
+      }
+      return m;
+    });
+
+    vi.spyOn(FlowImageGenerator, 'saveImageToDisk').mockImplementation(async (_page, _src, outPath) => {
       const dir = path.dirname(outPath);
       if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(outPath, 'dummy-reference-content');
+      fs.writeFileSync(outPath, savedContent);
     });
+  }
+
+  it('rejects a generated candidate that is byte-identical to an attached reference', async () => {
+    const refPath = path.join(tempDir, 'ref.png');
+    createDummyImage(refPath, 'dummy-reference-content');
+    stubGeneration('dummy-reference-content'); // the "new" asset happens to be the ref
 
     await expect(
-      FlowImageGenerator.generateImage(mockPage, 'Test prompt', {
-        outputPath,
+      FlowImageGenerator.generateImage(makePage(), 'Test prompt', {
+        outputPath: path.join(scenesDir, 'scene-01', 'image.png'),
         referenceImagePaths: [refPath],
         logsDir: tempDir,
         timeoutMs: 1000,
       })
-    ).rejects.toThrow('All generated output candidates were rejected');
+    ).rejects.toThrow(/All generated output candidates were rejected/);
   });
 
-  it('Previous Scene Rejection Rule: Scene 2 cannot save Scene 1 ref', async () => {
-    const scene1Path = path.join(scenesDir, 'scene-01', 'image.png');
-    const scene1Hash = createDummyImage(scene1Path, 'scene-1-content');
-
-    const outputPath = path.join(scenesDir, 'scene-02', 'image.png');
-
-    const mockPage = {
-      frames: () => [],
-      waitForTimeout: vi.fn(),
-      locator: vi.fn().mockImplementation((selector: string) => {
-        const mockLocator = {
-          count: vi.fn().mockResolvedValue(1),
-          first: vi.fn().mockReturnValue({
-            isVisible: vi.fn().mockImplementation(() => {
-              if (selector.includes('progress_activity') || selector.includes('progressbar')) return Promise.resolve(true);
-              if (selector.includes('stop')) return Promise.resolve(false);
-              return Promise.resolve(false);
-            }),
-            click: vi.fn(),
-            fill: vi.fn(),
-            press: vi.fn(),
-            getAttribute: vi.fn().mockResolvedValue('http://dummy/candidate.png'),
-          }),
-          nth: vi.fn().mockImplementation(() => mockLocator),
-          locator: vi.fn().mockImplementation(() => mockLocator),
-        };
-        return mockLocator;
-      }),
-      url: () => 'http://dummy',
-      keyboard: { press: vi.fn().mockResolvedValue(undefined) },
-    } as any;
-
-    vi.spyOn(FlowImageGenerator, 'enterCreationWorkspace').mockResolvedValue("http://dummy");
-    vi.spyOn(FlowImageGenerator, 'verifyNoBillingModals').mockResolvedValue();
-    vi.spyOn(FlowImageGenerator, 'switchModelToImage').mockResolvedValue();
-    vi.spyOn(FlowImageGenerator, 'attachReferenceImages').mockResolvedValue();
-    vi.spyOn(FlowImageGenerator, 'findInputAcrossFrames').mockResolvedValue({
-      element: { click: vi.fn(), fill: vi.fn(), press: vi.fn() } as any,
-      frame: { page: () => mockPage, locator: vi.fn().mockReturnValue({ first: vi.fn().mockReturnValue({ isVisible: vi.fn().mockResolvedValue(false) }) }) } as any
-    });
-    vi.spyOn(FlowImageGenerator, 'handleAssistantApproval').mockResolvedValue(false);
-    
-    let collectCalls = 0;
-    vi.spyOn(FlowImageGenerator, 'collectVisibleImageSrcs').mockImplementation(async () => {
-      collectCalls++;
-      if (collectCalls === 1) return ['http://dummy/initial.png'];
-      return ['http://dummy/initial.png', 'http://dummy/candidate.png'];
-    });
-
-    vi.spyOn(FlowImageGenerator, 'saveImageToDisk').mockImplementation(async (page, src, outPath) => {
-      const dir = path.dirname(outPath);
-      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(outPath, 'scene-1-content');
-    });
+  it('rejects a generated candidate that is byte-identical to a previous scene keyframe', async () => {
+    createDummyImage(path.join(scenesDir, 'scene-01', 'image.png'), 'scene-1-content');
+    stubGeneration('scene-1-content'); // scene 2's "new" asset is really scene 1's image
 
     await expect(
-      FlowImageGenerator.generateImage(mockPage, 'Test prompt', {
-        outputPath,
+      FlowImageGenerator.generateImage(makePage(), 'Test prompt', {
+        outputPath: path.join(scenesDir, 'scene-02', 'image.png'),
         referenceImagePaths: [],
         logsDir: tempDir,
         timeoutMs: 1000,
       })
-    ).rejects.toThrow('All generated output candidates were rejected');
+    ).rejects.toThrow(/All generated output candidates were rejected/);
   });
 
-  it('Successful Generation: accepts a genuinely new generation', async () => {
+  it('accepts and saves a genuinely new generation', async () => {
     const refPath = path.join(tempDir, 'ref.png');
     createDummyImage(refPath, 'dummy-reference-content');
+    stubGeneration('genuine-new-content');
 
     const outputPath = path.join(scenesDir, 'scene-01', 'image.png');
-    
-    const mockPage = {
-      frames: () => [],
-      waitForTimeout: vi.fn(),
-      locator: vi.fn().mockImplementation((selector: string) => {
-        const mockLocator = {
-          count: vi.fn().mockResolvedValue(1),
-          first: vi.fn().mockReturnValue({
-            isVisible: vi.fn().mockImplementation(() => {
-              if (selector.includes('progress_activity') || selector.includes('progressbar')) return Promise.resolve(true);
-              if (selector.includes('stop')) return Promise.resolve(false);
-              return Promise.resolve(false);
-            }),
-            click: vi.fn(),
-            fill: vi.fn(),
-            press: vi.fn(),
-            getAttribute: vi.fn().mockResolvedValue('http://dummy/genuine-candidate.png'),
-          }),
-          nth: vi.fn().mockImplementation(() => mockLocator),
-          locator: vi.fn().mockImplementation(() => mockLocator),
-        };
-        return mockLocator;
-      }),
-      url: () => 'http://dummy',
-      keyboard: { press: vi.fn().mockResolvedValue(undefined) },
-    } as any;
-
-    vi.spyOn(FlowImageGenerator, 'enterCreationWorkspace').mockResolvedValue("http://dummy");
-    vi.spyOn(FlowImageGenerator, 'verifyNoBillingModals').mockResolvedValue();
-    vi.spyOn(FlowImageGenerator, 'switchModelToImage').mockResolvedValue();
-    vi.spyOn(FlowImageGenerator, 'attachReferenceImages').mockResolvedValue();
-    vi.spyOn(FlowImageGenerator, 'findInputAcrossFrames').mockResolvedValue({
-      element: { click: vi.fn(), fill: vi.fn(), press: vi.fn() } as any,
-      frame: { page: () => mockPage, locator: vi.fn().mockReturnValue({ first: vi.fn().mockReturnValue({ isVisible: vi.fn().mockResolvedValue(false) }) }) } as any
-    });
-    vi.spyOn(FlowImageGenerator, 'handleAssistantApproval').mockResolvedValue(false);
-    
-    let collectCalls = 0;
-    vi.spyOn(FlowImageGenerator, 'collectVisibleImageSrcs').mockImplementation(async () => {
-      collectCalls++;
-      if (collectCalls === 1) return ['http://dummy/initial.png'];
-      return ['http://dummy/initial.png', 'http://dummy/genuine-candidate.png'];
-    });
-
-    vi.spyOn(FlowImageGenerator, 'saveImageToDisk').mockImplementation(async (page, src, outPath) => {
-      const dir = path.dirname(outPath);
-      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(outPath, 'genuine-new-content');
-    });
-
-    const result = await FlowImageGenerator.generateImage(mockPage, 'Test prompt', {
+    const result = await FlowImageGenerator.generateImage(makePage(), 'Test prompt', {
       outputPath,
       referenceImagePaths: [refPath],
       logsDir: tempDir,
@@ -226,5 +123,30 @@ describe('Generation-Specific Identity Tracking (Extraction Validation)', () => 
 
     expect(result.imagePath).toBe(outputPath);
     expect(fs.readFileSync(outputPath, 'utf8')).toBe('genuine-new-content');
+  });
+
+  it('fails loudly when no new asset appears (Flow asked a follow-up instead of generating)', async () => {
+    vi.spyOn(FlowImageGenerator, 'enterCreationWorkspace').mockResolvedValue('https://labs.google/fx/tools/flow/project/abc');
+    vi.spyOn(FlowImageGenerator, 'verifyNoBillingModals').mockResolvedValue();
+    vi.spyOn(FlowImageGenerator, 'switchModelToImage').mockResolvedValue();
+    vi.spyOn(FlowImageGenerator, 'handleAssistantApproval').mockResolvedValue(false);
+    vi.spyOn(FlowImageGenerator, 'submitPrompt').mockResolvedValue();
+    vi.spyOn(FlowImageGenerator as any, 'findInputAcrossFrames').mockResolvedValue({
+      element: { click: vi.fn(), fill: vi.fn(), press: vi.fn() },
+      frame: {},
+    });
+    // Canvas never changes — no new asset ever appears.
+    vi.spyOn(FlowImageGenerator, 'collectGeneratedMediaMap').mockResolvedValue(
+      new Map([['pre-existing', 'https://labs.google/fx/api/trpc/media.getMediaUrlRedirect?name=pre-existing']])
+    );
+
+    await expect(
+      FlowImageGenerator.generateImage(makePage(), 'Test prompt', {
+        outputPath: path.join(scenesDir, 'scene-01', 'image.png'),
+        referenceImagePaths: [],
+        logsDir: tempDir,
+        timeoutMs: 1000,
+      })
+    ).rejects.toThrow(/No new generated image asset appeared/);
   });
 });

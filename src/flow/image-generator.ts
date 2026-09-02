@@ -314,94 +314,74 @@ export class FlowImageGenerator {
     await inputElement.fill(prompt);
     console.log(chalk.green('✓ Prompt filled successfully.'));
 
-    // Record baseline of all existing image sources AFTER references are attached
+    // Baseline the set of already-rendered generated-media assets. Flow's canvas
+    // accumulates every generation in the project (plus a history strip in the
+    // assistant panel), so "newest card on canvas" heuristics grab stale images.
+    // Every generated asset carries a stable id in its URL
+    // (…/media.getMediaUrlRedirect?name=<uuid>); diffing that set before/after
+    // submit is the only reliable "what did THIS prompt just produce".
     await page.waitForTimeout(1500);
-    const initialImageSrcs = await this.collectVisibleImageSrcs(page);
+    const beforeMedia = await this.collectGeneratedMediaMap(page);
     console.log(chalk.gray(`Diagnostics - Generation start time: ${new Date(startTime).toISOString()}`));
-    console.log(chalk.gray(`Diagnostics - Baseline existing images in workspace: ${initialImageSrcs.length}`));
-    const imageCardsSelector = 'div[role="img"], div:has(> img[src*="googleusercontent"]), div:has(> img[src*="/fx/api/trpc/media"]), div[class*="card" i]:has(img)';
-    const initialCardCount = await page.locator(imageCardsSelector).count().catch(() => 0);
-    console.log(chalk.gray(`Diagnostics - Baseline existing image cards: ${initialCardCount}`));
+    console.log(chalk.gray(`Diagnostics - Baseline generated-media assets in workspace: ${beforeMedia.size}`));
 
     // 6. Submit generation request
-    console.log(chalk.yellow('⏳ Submitting generation request via prompt bar submit button...'));
+    console.log(chalk.yellow('⏳ Submitting generation request...'));
     await this.submitPrompt(inputElement, frame);
     console.log(chalk.green('✓ Generation submitted successfully!'));
 
-    // 7. Wait for generation active state (Stop button or loading indicator)
-    console.log(chalk.yellow(`⏳ Monitoring image generation lifecycle (timeout: ${timeout / 1000}s)...`));
-    let renderActive = false;
-    const pollInterval = 2000;
-
+    // 7. Wait for a NEW asset to appear and its count to settle.
+    console.log(chalk.yellow(`⏳ Waiting for the generated image(s) (timeout: ${timeout / 1000}s)...`));
     const stopButtonSelector = 'button:has(i:has-text("stop")), button[aria-label*="Stop" i], button:has(i:has-text("progress_activity"))';
+    let lastNewCount = 0;
+    let stableChecks = 0;
 
     while (Date.now() - startTime < timeout) {
       await this.verifyNoBillingModals(page);
       await this.handleAssistantApproval(page);
 
-      const isStopVisible = await page.locator(stopButtonSelector).first().isVisible().catch(() => false);
-      const isProgressVisible = await page.locator('[aria-busy="true"], [role="progressbar"]').first().isVisible().catch(() => false);
+      const declined = await page
+        .locator('text="violate our policies", text="couldn\'t generate", text="can\'t help with that", text="unable to generate"')
+        .first()
+        .isVisible()
+        .catch(() => false);
+      if (declined) throw new Error('Google Flow declined the generation (policy / safety response).');
 
-      if (isStopVisible || isProgressVisible) {
-        renderActive = true;
-      }
+      const nowMedia = await this.collectGeneratedMediaMap(page);
+      const newCount = [...nowMedia.keys()].filter((id) => !beforeMedia.has(id)).length;
 
-      if (renderActive && !isStopVisible && !isProgressVisible) {
-        console.log(chalk.bold.green(`✓ Generation lifecycle complete! Render active state finished.`));
-        await page.waitForTimeout(2000); // Let DOM settle
-        
-        // Detect policy violations or errors
-        const errorText = await page.locator('text="Failed"').isVisible().catch(() => false);
-        const policyError = await page.locator('text="violate our policies"').isVisible().catch(() => false);
-        if (errorText || policyError) {
-          throw new Error("Google Flow generation failed (possible policy violation or server error).");
+      const isBusy =
+        (await page.locator(stopButtonSelector).first().isVisible().catch(() => false)) ||
+        (await page.locator('[aria-busy="true"], [role="progressbar"]').first().isVisible().catch(() => false));
+
+      if (newCount > 0 && !isBusy) {
+        stableChecks = newCount === lastNewCount ? stableChecks + 1 : 0;
+        lastNewCount = newCount;
+        if (stableChecks >= 2) {
+          console.log(chalk.bold.green(`✓ Generation finished — ${newCount} new asset(s).`));
+          break;
         }
-        
-        break; // Stop polling and proceed to extraction validation
       }
 
-      await page.waitForTimeout(pollInterval);
+      await page.waitForTimeout(2500);
     }
 
-    // 8. Focus completed image card on canvas and extract candidates
-    await page.keyboard.press('Escape').catch(() => {});
+    // 8. Candidates are the assets that were NOT present before this submit.
     await page.waitForTimeout(1000);
-
-    const imageCards = page.locator(imageCardsSelector);
-    const finalCardCount = await imageCards.count().catch(() => 0);
-    console.log(chalk.cyan(`👉 Post-generation: ${finalCardCount} image cards on canvas (Baseline was ${initialCardCount})`));
-
-    let candidateSrcs: string[] = [];
-    
-    // Prefer the last image cards (the newest assistant response container)
-    if (finalCardCount > 0) {
-      for (let i = finalCardCount - 1; i >= Math.max(0, finalCardCount - 4); i--) {
-        const cardSrc = await imageCards.nth(i).locator('img').first().getAttribute('src').catch(() => '');
-        if (cardSrc && 
-            !candidateSrcs.includes(cardSrc) && 
-            !initialImageSrcs.includes(cardSrc) &&
-            !cardSrc.includes('avatar') &&
-            !cardSrc.includes('icon')) {
-          candidateSrcs.push(cardSrc);
-        }
-      }
-    }
+    const afterMedia = await this.collectGeneratedMediaMap(page);
+    const candidateSrcs: string[] = [...afterMedia.keys()]
+      .filter((id) => !beforeMedia.has(id))
+      .map((id) => afterMedia.get(id)!)
+      .filter(Boolean);
+    console.log(
+      chalk.cyan(`👉 Post-generation: ${candidateSrcs.length} new generated asset(s) (workspace already had ${beforeMedia.size}).`)
+    );
 
     if (candidateSrcs.length === 0) {
-      const finalImages = await this.collectVisibleImageSrcs(page);
-      const fallbackSrcs = finalImages.filter(
-        (src) =>
-          !initialImageSrcs.includes(src) &&
-          !src.includes('avatar') &&
-          !src.includes('profile') &&
-          !src.includes('icon') &&
-          !src.includes('data:image/svg')
+      throw new Error(
+        `No new generated image asset appeared after ${timeout / 1000}s at ${page.url()}. ` +
+          `Flow may have asked a follow-up question instead of generating, or the media-card markup changed.`
       );
-      candidateSrcs.push(...fallbackSrcs);
-    }
-
-    if (candidateSrcs.length === 0) {
-      throw new Error(`Image generation timed out after ${timeout / 1000}s without detecting a newly rendered asset.`);
     }
 
     // 9. Semantic identity tracking & validation (Hash checks)
@@ -489,6 +469,40 @@ export class FlowImageGenerator {
     await inputElement.press('Enter');
     await frame.page().waitForTimeout(300);
     await inputElement.press('Meta+Enter');
+  }
+
+  /**
+   * Maps every rendered generated-media asset id -> its <img> src, across all
+   * frames. The id is the stable `name=<uuid>` in Flow's media redirect URL
+   * (…/api/trpc/media.getMediaUrlRedirect?name=<uuid>); googleusercontent
+   * lightbox URLs are keyed by their own path as a fallback. Used to diff the
+   * canvas before/after a generation so only genuinely-new assets are picked.
+   */
+  public static async collectGeneratedMediaMap(page: Page): Promise<Map<string, string>> {
+    const map = new Map<string, string>();
+    for (const frame of page.frames()) {
+      let srcs: string[] = [];
+      try {
+        srcs = await frame.$$eval('img', (imgs) =>
+          imgs.map((i) => (i as HTMLImageElement).currentSrc || (i as HTMLImageElement).src)
+        );
+      } catch {
+        // frame detached mid-scan — ignore
+      }
+      for (const src of srcs) {
+        if (!src) continue;
+        const nameMatch = src.match(/[?&]name=([0-9a-fA-F-]{16,})/);
+        if (nameMatch) {
+          if (!map.has(nameMatch[1])) map.set(nameMatch[1], src);
+          continue;
+        }
+        if (src.includes('googleusercontent.com/') && !src.includes('=s32') && !src.includes('avatar')) {
+          const key = src.split('=')[0];
+          if (!map.has(key)) map.set(key, src);
+        }
+      }
+    }
+    return map;
   }
 
   public static async collectVisibleImageSrcs(page: Page): Promise<string[]> {
