@@ -195,25 +195,27 @@ export class FlowImageGenerator {
     }
   }
 
+  private static agentAutoGenConfigured = false;
+
   /**
-   * Best-effort: set the composer's "Confirm before generating" to "Never" so
-   * the assistant generates directly instead of stopping to ask
-   * "kick off this generation, costing N credits?" on every scene/video. This
-   * uses the PRO plan's included generation allowance — it is NOT a credit
-   * purchase, and verifyNoBillingModals still halts on any real paywall.
-   * Idempotent: no-ops when already set. handleAssistantApproval is the
-   * fallback if the toggle can't be found.
+   * Best-effort, ONCE per process: set the composer's "Confirm before
+   * generating" to "Never" so the assistant generates directly instead of
+   * stopping to ask "kick off this generation, costing N credits?" on every
+   * scene/video. Uses the PRO plan's included allowance — NOT a credit purchase;
+   * verifyNoBillingModals still halts on any real paywall. handleAssistantApproval
+   * is the fallback if the toggle can't be found. Reloads the page afterwards so
+   * the settings sub-panel is fully dismissed and the chat composer is clean.
    */
   public static async setAgentAutoGenerate(page: Page): Promise<void> {
+    if (this.agentAutoGenConfigured) return;
+    this.agentAutoGenConfigured = true;
     try {
       const tune = page.locator('button:has(i:text-is("tune")), button[aria-label*="setting" i]').last();
       if (!(await tune.isVisible().catch(() => false))) return;
       await tune.click().catch(() => {});
-      await page.waitForTimeout(1600);
+      await page.waitForTimeout(1800);
 
-      const never = page
-        .locator('[role="radio"]:has-text("Never"), [role="radio"][aria-label*="Never" i], label:has-text("Never")')
-        .first();
+      const never = page.locator('[role="radio"]:has-text("Never"), label:has-text("Never")').first();
       if (await never.isVisible().catch(() => false)) {
         const checked = await never.getAttribute('aria-checked').catch(() => null);
         if (checked !== 'true') {
@@ -223,10 +225,16 @@ export class FlowImageGenerator {
           if (await save.isVisible().catch(() => false)) await save.click().catch(() => {});
           await page.waitForTimeout(1500);
           console.log(chalk.yellow('⚙️  Flow agent "Confirm before generating" → Never (for unattended runs).'));
+        } else {
+          console.log(chalk.gray('⚙️  Flow agent already set to auto-generate.'));
         }
       }
-      await page.keyboard.press('Escape').catch(() => {});
-      await page.waitForTimeout(500);
+
+      // Fully reset the view: the settings sub-panel has no reliable close
+      // control, and left open it hides the chat composer.
+      const url = page.url();
+      await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
+      await page.waitForTimeout(6000);
     } catch {
       // best effort — handleAssistantApproval covers the confirm prompt otherwise
     }
@@ -514,12 +522,12 @@ export class FlowImageGenerator {
     // 2. Credit & Paywall Pre-Flight Check
     await this.verifyNoBillingModals(page);
 
-    // 3. Open the assistant panel and start a FRESH session, so no prior
-    //    conversation context ("I already made X — want Y next?") derails this
-    //    generation into a text reply instead of an image.
+    // 3. One-time: make the agent auto-generate (reloads the page). Then open
+    //    the assistant panel and start a FRESH session so no prior conversation
+    //    context ("I already made X — want Y next?") derails this generation.
+    await this.setAgentAutoGenerate(page);
     await this.openAssistantPanel(page);
     await this.startFreshSession(page);
-    await this.setAgentAutoGenerate(page);
     await this.verifyNoBillingModals(page);
 
     // 4. Attach reference images (scenes only) into the chat composer.

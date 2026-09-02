@@ -51,9 +51,9 @@ export class FlowVideoGenerator {
     // 1. Workspace + fresh session (context isolation).
     const flowWorkspaceUrl = await FlowImageGenerator.enterCreationWorkspace(page, options.flowWorkspaceUrl);
     await FlowImageGenerator.verifyNoBillingModals(page);
+    await FlowImageGenerator.setAgentAutoGenerate(page);
     await FlowImageGenerator.openAssistantPanel(page);
     await FlowImageGenerator.startFreshSession(page);
-    await FlowImageGenerator.setAgentAutoGenerate(page);
     await FlowImageGenerator.verifyNoBillingModals(page);
 
     // 2. Attach the source keyframe.
