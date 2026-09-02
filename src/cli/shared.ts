@@ -55,7 +55,7 @@ export async function entitySyncCommand(kind: EntityKind, id: string, options: E
 
   const projDir = store.getProjectDir(options.project);
   const stateManager = new ProjectStateManager(projDir);
-  const compileResult = compileOrExit(store, stateManager, story, options.project);
+  compileOrExit(store, stateManager, story, options.project);
 
   const generator = new MasterReferenceGenerator({ projectId: options.project, debug: options.debug });
   const result = await generator.generate({ only: [id], force: options.force });
@@ -65,10 +65,17 @@ export async function entitySyncCommand(kind: EntityKind, id: string, options: E
     process.exit(1);
   }
 
-  const affected = compileResult.statePlan.scenesAffectedByReferenceChange;
+  const staled = result.scenesMarkedStale ?? [];
   console.log(chalk.bold.green(`\n✅ ${label} "${id}" reference is up to date.`));
-  if (affected.length > 0) {
-    console.log(chalk.yellow(`   Scenes depending on it: ${affected.join(', ')} — run \`pnpm ghibli scenes --project ${options.project} --only ${affected.join(',')}\` to regenerate them.`));
+  if (staled.length > 0) {
+    console.log(
+      chalk.yellow(
+        `   Scene(s) ${staled.join(', ')} depend on it and are now marked STALE.\n` +
+          `   Run \`pnpm ghibli scenes --project ${options.project}\` to regenerate just those (no --force needed).`
+      )
+    );
+  } else {
+    console.log(chalk.gray('   No already-generated scenes depend on it.'));
   }
   console.log();
 }

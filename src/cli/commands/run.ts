@@ -17,6 +17,10 @@ export interface RunOptions {
  * Orchestrates compile -> references -> scenes end to end, sharing ONE
  * browser session across the references and scenes phases so the Flow
  * workspace never gets navigated away from and back to more than necessary.
+ *
+ * Google Flow is only opened if there is actual generation work to do —
+ * a fully up-to-date project reports "nothing to do" and never launches a
+ * browser.
  */
 export async function runCommand(options: RunOptions): Promise<void> {
   const store = new ProjectStore();
@@ -32,6 +36,17 @@ export async function runCommand(options: RunOptions): Promise<void> {
   const compileResult = compileOrExit(store, stateManager, story, options.project);
   console.log(chalk.green(`✓ Compiled ${compileResult.compiledScenes.length} scene(s).\n`));
 
+  const refGenerator = new MasterReferenceGenerator({ projectId: options.project, debug: options.debug });
+  const sceneRunner = new ScenePipelineRunner({ projectId: options.project, debug: options.debug });
+
+  const refPlan = refGenerator.planReferences();
+  const scenePlan = sceneRunner.planScenes();
+
+  if (refPlan.pending.length === 0 && !scenePlan.needsBrowser) {
+    console.log(chalk.bold.green('🎉 Nothing to do — every reference and scene is already up to date. Google Flow was not opened.\n'));
+    return;
+  }
+
   const state = stateManager.load();
   const browserManager = new BrowserManager();
   const page = await ensureBrowserSession(browserManager, {
@@ -42,16 +57,18 @@ export async function runCommand(options: RunOptions): Promise<void> {
   });
 
   try {
-    console.log(chalk.bold.cyan('\n▶ Phase: references'));
-    const refGenerator = new MasterReferenceGenerator({ projectId: options.project, debug: options.debug });
-    const refResult = await refGenerator.generate({}, page);
-    if (!refResult.success) {
-      console.error(chalk.bold.red(`\n❌ Reference generation failed: ${refResult.error}`));
-      process.exit(1);
+    if (refPlan.pending.length > 0) {
+      console.log(chalk.bold.cyan('\n▶ Phase: references'));
+      const refResult = await refGenerator.generate({}, page);
+      if (!refResult.success) {
+        console.error(chalk.bold.red(`\n❌ Reference generation failed: ${refResult.error}`));
+        process.exit(1);
+      }
+    } else {
+      console.log(chalk.gray('\n▶ Phase: references — all up to date, skipped'));
     }
 
     console.log(chalk.bold.cyan('\n▶ Phase: scenes'));
-    const sceneRunner = new ScenePipelineRunner({ projectId: options.project, debug: options.debug });
     const sceneResult = await sceneRunner.run({}, page);
     if (!sceneResult.success) {
       console.error(chalk.bold.red(`\n❌ Scene generation failed: ${sceneResult.error}`));

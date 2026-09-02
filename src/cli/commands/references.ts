@@ -30,5 +30,14 @@ export async function referencesCommand(options: ReferencesOptions): Promise<voi
     process.exit(1);
   }
 
+  if (result.scenesMarkedStale && result.scenesMarkedStale.length > 0) {
+    console.log(
+      chalk.yellow(
+        `\n⚠️  Scene(s) ${result.scenesMarkedStale.join(', ')} were marked STALE (a reference they depend on changed).\n` +
+          `   Run \`pnpm ghibli scenes --project ${options.project}\` to update just those.`
+      )
+    );
+  }
+
   console.log(chalk.bold.green('\n🎉 References up to date.\n'));
 }

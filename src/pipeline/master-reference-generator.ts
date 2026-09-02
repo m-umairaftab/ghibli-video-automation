@@ -10,10 +10,13 @@ import { StoryCompiler } from '../story/compiler.js';
 import { diffStory, EntityDiff } from './dependency.js';
 import { ProjectStateManager } from './project-state.js';
 import { ensureBrowserSession, resetWorkspaceForNext } from './browser-session.js';
+import { referenceNeedsGeneration, scenesInvalidatedByReferenceRegen } from './planning.js';
 import { DEFAULT_FLOW_URL, DEFAULT_MASTER_REFERENCE_TIMEOUT_MS } from '../core/config.js';
 
 export interface MasterReferenceGeneratorOptions {
   projectId: string;
+  /** Override the `projects/` base directory (tests point this at a temp dir). */
+  projectsDir?: string;
   profileDir?: string;
   flowUrl?: string;
   headless?: boolean;
@@ -52,6 +55,8 @@ export interface ReferenceRunResult {
   projectId: string;
   items: ReferenceItemResult[];
   flowWorkspaceUrl?: string;
+  /** Scenes flipped to STALE because a reference they depend on was regenerated. */
+  scenesMarkedStale?: number[];
   error?: string;
 }
 
@@ -75,7 +80,7 @@ export class MasterReferenceGenerator {
 
   constructor(options: MasterReferenceGeneratorOptions) {
     this.projectId = options.projectId;
-    this.projectStore = new ProjectStore();
+    this.projectStore = new ProjectStore(options.projectsDir);
     this.browserManager = new BrowserManager(options.profileDir || './.browser-profile');
     this.flowUrl = options.flowUrl || DEFAULT_FLOW_URL;
     this.headless = options.headless ?? false;
@@ -118,6 +123,91 @@ export class MasterReferenceGenerator {
   }
 
   /**
+   * Pure pre-flight (no browser): the reference targets that still need
+   * generating and the ones that can be skipped. `generate()` is this plus the
+   * actual Flow automation; the `run` orchestrator uses this alone to decide
+   * whether to open a browser at all.
+   */
+  public planReferences(only?: string[], force?: boolean): { pending: ReferenceTarget[]; skipped: ReferenceItemResult[] } {
+    const story = this.projectStore.getStory(this.projectId);
+    const projDir = this.projectStore.getProjectDir(this.projectId);
+    const state = new ProjectStateManager(projDir).initOrLoad(this.projectId);
+    const diff = diffStory(story, state);
+    const charHashById = new Map(diff.characters.map((c) => [c.id, c]));
+    const locHashById = new Map(diff.locations.map((l) => [l.id, l]));
+
+    const onlySet = only && only.length > 0 ? new Set(only) : undefined;
+    if (onlySet) {
+      const knownIds = new Set([...story.characters.map((c) => c.id), ...story.locations.map((l) => l.id)]);
+      const unknownIds = [...onlySet].filter((id) => !knownIds.has(id));
+      if (unknownIds.length > 0) {
+        throw new Error(`--only referenced unknown character/location ID(s): ${unknownIds.join(', ')}. Check story.json for the correct IDs.`);
+      }
+    }
+    const allTargets = this.buildTargets(story, charHashById, locHashById, onlySet);
+
+    const pending: ReferenceTarget[] = [];
+    const skipped: ReferenceItemResult[] = [];
+
+    for (const target of allTargets) {
+      const existing = target.type === 'character' ? state.characters[target.id] : state.locations[target.id];
+      const diffEntry = target.type === 'character' ? charHashById.get(target.id)! : locHashById.get(target.id)!;
+      const existingAbsPath = existing?.referenceImagePath ? path.resolve(projDir, existing.referenceImagePath) : undefined;
+      const existingValid = existingAbsPath ? MediaValidator.validateImage(existingAbsPath).valid : false;
+
+      if (!referenceNeedsGeneration(existing?.status, diffEntry, existingValid, force) && existingAbsPath) {
+        skipped.push({
+          id: target.id,
+          name: target.name,
+          type: target.type,
+          path: existingAbsPath,
+          status: 'SKIPPED',
+          sizeBytes: fs.statSync(existingAbsPath).size,
+        });
+      } else {
+        pending.push(target);
+      }
+    }
+    return { pending, skipped };
+  }
+
+  /**
+   * A regenerated master reference makes every already-rendered scene that
+   * depends on it stale — even though the scene's own authored content
+   * (planHash) hasn't changed. Flip those scenes to STALE so a plain `scenes`
+   * run picks exactly them up (no `--force` needed, nothing else touched).
+   */
+  private invalidateScenesForRegeneratedReferences(
+    stateManager: ProjectStateManager,
+    story: Story,
+    items: ReferenceItemResult[]
+  ): number[] {
+    const regeneratedCharIds = new Set(
+      items.filter((i) => i.type === 'character' && i.status === 'GENERATED').map((i) => i.id)
+    );
+    const regeneratedLocIds = new Set(
+      items.filter((i) => i.type === 'location' && i.status === 'GENERATED').map((i) => i.id)
+    );
+
+    const toStale = scenesInvalidatedByReferenceRegen(story, stateManager.load(), regeneratedCharIds, regeneratedLocIds);
+    if (toStale.length > 0) {
+      stateManager.updateMany((s) => {
+        for (const n of toStale) {
+          const key = String(n);
+          if (s.scenes[key]) s.scenes[key] = { ...s.scenes[key], status: 'STALE' };
+        }
+      });
+      console.log(
+        chalk.yellow(
+          `\n⚠️  Scene(s) ${toStale.join(', ')} depend on a regenerated reference and are now marked STALE.\n` +
+            `   Run \`pnpm ghibli scenes --project ${this.projectId}\` to bring just those up to date.`
+        )
+      );
+    }
+    return toStale;
+  }
+
+  /**
    * @param sharedPage When provided (by the `run` orchestrator), reuses this
    *   already-open page instead of launching/closing its own browser, so
    *   references + scenes share one continuous browser session.
@@ -130,47 +220,12 @@ export class MasterReferenceGenerator {
 
     const stateManager = new ProjectStateManager(projDir);
     let state = stateManager.initOrLoad(this.projectId);
-    const diff = diffStory(story, state);
-    const charHashById = new Map(diff.characters.map((c) => [c.id, c]));
-    const locHashById = new Map(diff.locations.map((l) => [l.id, l]));
 
-    const onlySet = options.only && options.only.length > 0 ? new Set(options.only) : undefined;
-    if (onlySet) {
-      const knownIds = new Set([...story.characters.map((c) => c.id), ...story.locations.map((l) => l.id)]);
-      const unknownIds = [...onlySet].filter((id) => !knownIds.has(id));
-      if (unknownIds.length > 0) {
-        throw new Error(`--only referenced unknown character/location ID(s): ${unknownIds.join(', ')}. Check story.json for the correct IDs.`);
-      }
-    }
-    const allTargets = this.buildTargets(story, charHashById, locHashById, onlySet);
-
-    const items: ReferenceItemResult[] = [];
-    const pending: ReferenceTarget[] = [];
-
-    for (const target of allTargets) {
-      const existing = target.type === 'character' ? state.characters[target.id] : state.locations[target.id];
-      const diffEntry = target.type === 'character' ? charHashById.get(target.id)! : locHashById.get(target.id)!;
-      const existingAbsPath = existing?.referenceImagePath ? path.resolve(projDir, existing.referenceImagePath) : undefined;
-      const existingValid = existingAbsPath ? MediaValidator.validateImage(existingAbsPath).valid : false;
-
-      const needsGeneration = options.force || diffEntry.isNew || diffEntry.changed || existing?.status !== 'GENERATED' || !existingValid;
-
-      if (!needsGeneration && existingAbsPath) {
-        items.push({
-          id: target.id,
-          name: target.name,
-          type: target.type,
-          path: existingAbsPath,
-          status: 'SKIPPED',
-          sizeBytes: fs.statSync(existingAbsPath).size,
-        });
-      } else {
-        pending.push(target);
-      }
-    }
+    const { pending, skipped } = this.planReferences(options.only, options.force);
+    const items: ReferenceItemResult[] = [...skipped];
 
     if (pending.length === 0) {
-      return { success: true, projectId: this.projectId, items, flowWorkspaceUrl: state.flowWorkspaceUrl };
+      return { success: true, projectId: this.projectId, items, flowWorkspaceUrl: state.flowWorkspaceUrl, scenesMarkedStale: [] };
     }
 
     console.log(chalk.bold.magenta('\n==============================================================='));
@@ -268,7 +323,15 @@ export class MasterReferenceGenerator {
         }
       }
 
-      return { success: !hasError, projectId: this.projectId, items, flowWorkspaceUrl: state.flowWorkspaceUrl, error: hasError ? errorMessage : undefined };
+      const scenesMarkedStale = this.invalidateScenesForRegeneratedReferences(stateManager, story, items);
+      return {
+        success: !hasError,
+        projectId: this.projectId,
+        items,
+        flowWorkspaceUrl: state.flowWorkspaceUrl,
+        scenesMarkedStale,
+        error: hasError ? errorMessage : undefined,
+      };
     } finally {
       if (ownsBrowser) {
         await this.browserManager.close();

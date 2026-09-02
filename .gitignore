@@ -56,6 +56,9 @@ playwright-report/
 test-results/
 blob-report/
 playwright/.cache/
+# Scratch dirs created by the vitest suite (cleaned up in afterEach; ignored in
+# case a run is killed mid-test)
+.test-*-tmp/
 
 # ==========================================
 # Temporary Files & Caches

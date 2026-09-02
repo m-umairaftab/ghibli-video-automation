@@ -12,9 +12,20 @@ import { applyCompileResult } from './apply-compile.js';
 import { ensureBrowserSession, resetWorkspaceForNext } from './browser-session.js';
 import { Scene, Story } from '../core/types.js';
 import { DEFAULT_FLOW_URL, DEFAULT_IMAGE_TIMEOUT_MS, DEFAULT_VIDEO_TIMEOUT_MS } from '../core/config.js';
+import {
+  resolveTargetSceneNumbers,
+  findUngeneratedReferences,
+  sceneImageNeedsRegeneration,
+  sceneVideoNeedsRegeneration,
+  sceneNeedsBrowser,
+  poisonedScenes,
+  MAX_SCENE_ATTEMPTS,
+} from './planning.js';
 
 export interface ScenePipelineOptions {
   projectId: string;
+  /** Override the `projects/` base directory (tests point this at a temp dir). */
+  projectsDir?: string;
   profileDir?: string;
   flowUrl?: string;
   headless?: boolean;
@@ -69,22 +80,41 @@ export class ScenePipelineRunner {
 
   constructor(options: ScenePipelineOptions) {
     this.projectId = options.projectId;
-    this.projectStore = new ProjectStore();
+    this.projectStore = new ProjectStore(options.projectsDir);
     this.browserManager = new BrowserManager(options.profileDir || './.browser-profile');
     this.flowUrl = options.flowUrl || DEFAULT_FLOW_URL;
     this.headless = options.headless ?? false;
     this.debug = options.debug ?? false;
   }
 
-  private resolveTargetSceneNumbers(story: Story, options: ScenesRunOptions): number[] {
-    let numbers = story.scenes.map((s) => s.sceneNumber).sort((a, b) => a - b);
-    if (options.only && options.only.length > 0) {
-      const onlySet = new Set(options.only);
-      numbers = numbers.filter((n) => onlySet.has(n));
-    } else if (options.from !== undefined) {
-      numbers = numbers.filter((n) => n >= options.from!);
+  /**
+   * Pre-flight with no browser and no generation: which scenes this run
+   * targets, whether any of them needs a browser session, and which required
+   * references are still missing. The `run` orchestrator uses this to skip
+   * opening Google Flow entirely when there is nothing to do; `run()` below
+   * uses it so its browser-vs-no-browser decision can never drift from the
+   * per-scene regeneration decisions.
+   */
+  public planScenes(options: ScenesRunOptions = {}): { targets: number[]; needsBrowser: boolean; missingReferences: string[] } {
+    const story = this.projectStore.getStory(this.projectId);
+    const projDir = this.projectStore.getProjectDir(this.projectId);
+    const state = new ProjectStateManager(projDir).initOrLoad(this.projectId);
+
+    const targets = resolveTargetSceneNumbers(story, options);
+    const missingReferences = findUngeneratedReferences(story, state, new Set(targets));
+
+    let needsBrowser = false;
+    for (const n of targets) {
+      const sceneDir = this.projectStore.sceneDir(this.projectId, n);
+      const scene = story.scenes.find((s) => s.sceneNumber === n)!;
+      const imageValid = MediaValidator.validateImage(path.join(sceneDir, 'image.png')).valid;
+      const videoValid = MediaValidator.validateVideo(path.join(sceneDir, 'video.mp4'), scene.durationSeconds, 2.5).valid;
+      if (sceneNeedsBrowser(state.scenes[String(n)]?.status, imageValid, videoValid, options.force)) {
+        needsBrowser = true;
+        break;
+      }
     }
-    return numbers;
+    return { targets, needsBrowser, missingReferences };
   }
 
   /**
@@ -101,20 +131,6 @@ export class ScenePipelineRunner {
     const locRel = state.locations[scene.locationId]?.referenceImagePath;
     if (locRel) paths.push(path.resolve(projDir, locRel));
     return paths;
-  }
-
-  private preflightMissingReferences(story: Story, state: ProjectState, targetSceneNumbers: Set<number>): string[] {
-    const missing = new Set<string>();
-    for (const scene of story.scenes) {
-      if (!targetSceneNumbers.has(scene.sceneNumber)) continue;
-      for (const charId of scene.characterIds) {
-        if (state.characters[charId]?.status !== 'GENERATED') missing.add(`character "${charId}" (${state.characters[charId]?.status || 'never generated'})`);
-      }
-      if (state.locations[scene.locationId]?.status !== 'GENERATED') {
-        missing.add(`location "${scene.locationId}" (${state.locations[scene.locationId]?.status || 'never generated'})`);
-      }
-    }
-    return Array.from(missing);
   }
 
   /**
@@ -141,20 +157,34 @@ export class ScenePipelineRunner {
     applyCompileResult(this.projectStore, stateManager, story, compileResult);
     state = stateManager.load();
 
-    const targetSceneNumbers = this.resolveTargetSceneNumbers(story, options);
+    const { targets: targetSceneNumbers, needsBrowser, missingReferences } = this.planScenes(options);
     if (targetSceneNumbers.length === 0) {
       throw new Error('No scenes matched the given --only/--from filter.');
     }
 
     // HARD PREFLIGHT GATE — architecture item 4: never start scene generation
     // until every required character/location reference is GENERATED.
-    const missingRefs = this.preflightMissingReferences(story, state, new Set(targetSceneNumbers));
-    if (missingRefs.length > 0) {
+    if (missingReferences.length > 0) {
       throw new Error(
         `Cannot generate scene(s) ${targetSceneNumbers.join(', ')}: the following references are not yet GENERATED:\n` +
-          missingRefs.map((m) => `  - ${m}`).join('\n') +
+          missingReferences.map((m) => `  - ${m}`).join('\n') +
           `\nRun \`pnpm ghibli references --project ${this.projectId}\` first.`
       );
+    }
+
+    // RETRY CAP — don't silently re-attempt (and re-bill) a scene that has
+    // already failed MAX_SCENE_ATTEMPTS times in a broad sweep. An explicit
+    // `--only <n>` or `--force` overrides this (the user deliberately retrying).
+    if (!options.force && (!options.only || options.only.length === 0)) {
+      const poisoned = poisonedScenes(state, targetSceneNumbers);
+      if (poisoned.length > 0) {
+        throw new Error(
+          `Scene(s) ${poisoned.join(', ')} have already failed ${MAX_SCENE_ATTEMPTS}+ times. ` +
+            `Refusing to auto-retry them in a full run.\n` +
+            `Inspect ${logsDir}/ and their story content, then retry explicitly:\n` +
+            `  pnpm ghibli scenes --project ${this.projectId} --only ${poisoned.join(',')} --force`
+        );
+      }
     }
 
     const compiledByNumber = new Map(compileResult.compiledScenes.map((cs) => [cs.sceneNumber, cs]));
@@ -163,19 +193,6 @@ export class ScenePipelineRunner {
     console.log(chalk.bold.magenta(`🚀 SCENE GENERATION (scenes: ${targetSceneNumbers.join(', ')})`));
     console.log(chalk.bold.magenta(`Project: ${this.projectId}`));
     console.log(chalk.bold.magenta('===============================================================\n'));
-
-    // Decide if a browser session is needed at all (idempotency).
-    let needsBrowser = false;
-    for (const n of targetSceneNumbers) {
-      const sceneDir = this.projectStore.sceneDir(this.projectId, n);
-      const imgCheck = MediaValidator.validateImage(path.join(sceneDir, 'image.png'));
-      const scene = story.scenes.find((s) => s.sceneNumber === n)!;
-      const vidCheck = MediaValidator.validateVideo(path.join(sceneDir, 'video.mp4'), scene.durationSeconds, 2.5);
-      if (options.force || !imgCheck.valid || !vidCheck.valid) {
-        needsBrowser = true;
-        break;
-      }
-    }
 
     const ownsBrowser = !sharedPage && needsBrowser;
     const page: any =
@@ -236,16 +253,15 @@ export class ScenePipelineRunner {
         };
 
         const sceneState = state.scenes[String(n)];
-        const sceneIsStale = sceneState?.status === 'STALE';
         let imageWasRegenerated = false;
 
         try {
           // --- IMAGE ---
-          // A scene marked STALE by compile (its own authored content changed)
-          // must regenerate even though the old file on disk is still a
-          // perfectly valid PNG — file validity alone is not "up to date".
+          // A scene marked STALE (its own authored content changed) must
+          // regenerate even though the old file on disk is still a perfectly
+          // valid PNG — file validity alone is not "up to date".
           const imgCheck = MediaValidator.validateImage(imagePath);
-          if (!options.force && !sceneIsStale && imgCheck.valid) {
+          if (!sceneImageNeedsRegeneration(sceneState?.status, imgCheck.valid, options.force)) {
             console.log(chalk.green(`✓ Valid keyframe image already exists (${(imgCheck.sizeBytes / 1024).toFixed(1)} KB). Skipping.`));
             summary.imageValid = true;
             summary.imageSizeMb = imgCheck.sizeBytes / 1024 / 1024;
@@ -289,7 +305,7 @@ export class ScenePipelineRunner {
           // image was regenerated, even if the scene itself wasn't the one
           // flagged STALE (e.g. it was simply never generated before).
           const vidCheck = MediaValidator.validateVideo(videoPath, scene.durationSeconds, 2.5);
-          if (!options.force && !sceneIsStale && !imageWasRegenerated && vidCheck.valid) {
+          if (!sceneVideoNeedsRegeneration(sceneState?.status, vidCheck.valid, imageWasRegenerated, options.force)) {
             console.log(chalk.green(`✓ Valid video already exists (${vidCheck.durationSeconds?.toFixed(2)}s). Skipping.`));
             summary.videoValid = true;
             summary.videoSizeMb = vidCheck.sizeBytes / 1024 / 1024;
