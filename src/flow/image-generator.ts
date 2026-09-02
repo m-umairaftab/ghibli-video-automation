@@ -5,6 +5,7 @@ import { Page, Locator, Frame } from 'playwright';
 import chalk from 'chalk';
 import { FLOW_SELECTORS } from '../browser/selectors.js';
 import { HumanInteraction } from '../browser/human-interaction.js';
+import { videoModelLabel } from '../core/config.js';
 import { FlowClient } from './client.js';
 
 export interface GenerationOptions {
@@ -14,6 +15,8 @@ export interface GenerationOptions {
   timeoutMs?: number;
   debug?: boolean;
   flowWorkspaceUrl?: string;
+  /** Video model id to set in Flow's agent settings (settings visit is shared with video gen). */
+  agentVideoModel?: string;
 }
 
 export class FlowImageGenerator {
@@ -177,85 +180,140 @@ export class FlowImageGenerator {
   private static readonly NUDGE_MESSAGE =
     'Generate the image now. Output only the image on the canvas — no questions, no text reply.';
 
-  /** Best-effort: make sure the assistant chat panel is visible. */
+  /**
+   * Ensure the assistant chat panel is open AND hydrated — the composer being
+   * present is the reliable "panel ready" signal, and once it is there the
+   * panel-header controls ("New session") are deterministically present too.
+   * Not optional: throws if the panel never comes up.
+   */
   public static async openAssistantPanel(page: Page): Promise<void> {
-    const inputVisible = await this.findInputAcrossFrames(page, FLOW_SELECTORS.input.promptTextarea, 3000);
-    if (inputVisible) return;
+    if (await this.findInputAcrossFrames(page, FLOW_SELECTORS.input.promptTextarea, 10000)) return;
+
     for (const selector of FLOW_SELECTORS.chat.panelToggle) {
-      try {
-        const btn = page.locator(selector).first();
-        if (await btn.isVisible().catch(() => false)) {
-          await btn.click().catch(() => {});
-          await page.waitForTimeout(1500);
-          if (await this.findInputAcrossFrames(page, FLOW_SELECTORS.input.promptTextarea, 3000)) return;
-        }
-      } catch {
-        // continue
+      const btn = page.locator(selector).first();
+      if (await btn.isVisible().catch(() => false)) {
+        await btn.click().catch(() => {});
+        await page.waitForTimeout(1500);
+        if (await this.findInputAcrossFrames(page, FLOW_SELECTORS.input.promptTextarea, 8000)) return;
       }
     }
+
+    // Reliable last resort: a reload brings the panel + composer back.
+    await page.goto(page.url(), { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
+    await page.waitForTimeout(6000);
+    if (await this.findInputAcrossFrames(page, FLOW_SELECTORS.input.promptTextarea, 12000)) return;
+
+    throw new Error(
+      `The Flow assistant chat panel never opened at ${page.url()} — FLOW_SELECTORS.chat.panelToggle / input.promptTextarea may be stale.`
+    );
   }
 
-  private static agentAutoGenConfigured = false;
+  // Keyed by `never|<video model label>` — a `run` that does references (no
+  // model) then scenes (with model) re-enters once for the model.
+  private static agentConfigured = new Set<string>();
 
   /**
-   * Best-effort, ONCE per process: set the composer's "Confirm before
-   * generating" to "Never" so the assistant generates directly instead of
-   * stopping to ask "kick off this generation, costing N credits?" on every
-   * scene/video. Uses the PRO plan's included allowance — NOT a credit purchase;
-   * verifyNoBillingModals still halts on any real paywall. handleAssistantApproval
-   * is the fallback if the toggle can't be found. Reloads the page afterwards so
-   * the settings sub-panel is fully dismissed and the chat composer is clean.
+   * ONCE per (process, video model): open Flow's agent settings and
+   *  1. set "Confirm before generating" → Never so generations proceed without a
+   *     manual click. This is an explicit, supported automation assumption — it
+   *     spends the PRO plan's included allowance and is NOT a credit purchase.
+   *     `verifyNoBillingModals()` remains the hard guard against a real paywall.
+   *  2. select the requested video model.
+   * Then reload the page: the settings sub-panel has no reliable close control
+   * and left open it hides the composer. `handleAssistantApproval` covers a
+   * stray confirm that still slips through.
    */
-  public static async setAgentAutoGenerate(page: Page): Promise<void> {
-    if (this.agentAutoGenConfigured) return;
-    this.agentAutoGenConfigured = true;
+  public static async configureAgent(page: Page, opts: { videoModel?: string } = {}): Promise<void> {
+    const wantLabel = opts.videoModel ? videoModelLabel(opts.videoModel) : null;
+    const key = `never|${wantLabel ?? ''}`;
+    if (this.agentConfigured.has(key)) return;
+
     try {
       const tune = page.locator('button:has(i:text-is("tune")), button[aria-label*="setting" i]').last();
-      if (!(await tune.isVisible().catch(() => false))) return;
+      if (!(await tune.isVisible().catch(() => false))) {
+        console.log(chalk.gray('⚙️  Agent-settings button not found — relying on handleAssistantApproval for confirms.'));
+        return;
+      }
       await tune.click().catch(() => {});
       await page.waitForTimeout(1800);
 
+      let changed = false;
+
+      // 1. Confirm before generating → Never
       const never = page.locator('[role="radio"]:has-text("Never"), label:has-text("Never")').first();
       if (await never.isVisible().catch(() => false)) {
-        const checked = await never.getAttribute('aria-checked').catch(() => null);
-        if (checked !== 'true') {
+        if ((await never.getAttribute('aria-checked').catch(() => null)) !== 'true') {
           await never.click().catch(() => {});
-          await page.waitForTimeout(700);
-          const save = page.locator('button:has-text("Save")').last();
-          if (await save.isVisible().catch(() => false)) await save.click().catch(() => {});
-          await page.waitForTimeout(1500);
-          console.log(chalk.yellow('⚙️  Flow agent "Confirm before generating" → Never (for unattended runs).'));
-        } else {
-          console.log(chalk.gray('⚙️  Flow agent already set to auto-generate.'));
+          changed = true;
+          console.log(chalk.yellow('⚙️  Flow agent "Confirm before generating" → Never.'));
         }
       }
 
-      // Fully reset the view: the settings sub-panel has no reliable close
-      // control, and left open it hides the chat composer.
-      const url = page.url();
-      await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
+      // 2. Video model — the video model button shows an Omni/Veo label (the
+      //    image model button shows "Nano Banana"), so target by that.
+      if (wantLabel) {
+        const modelBtn = page.locator('button:has-text("Omni"), button:has-text("Veo")').last();
+        const current = (await modelBtn.innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
+        if ((await modelBtn.isVisible().catch(() => false)) && !current.includes(wantLabel)) {
+          await modelBtn.click().catch(() => {});
+          await page.waitForTimeout(900);
+          const opt = page
+            .locator(
+              `[role="option"]:has-text("${wantLabel}"), [role="menuitem"]:has-text("${wantLabel}"), li:has-text("${wantLabel}")`
+            )
+            .first();
+          if (await opt.isVisible().catch(() => false)) {
+            await opt.click().catch(() => {});
+            changed = true;
+            console.log(chalk.yellow(`⚙️  Flow video model → ${wantLabel}.`));
+          } else {
+            await page.keyboard.press('Escape').catch(() => {});
+          }
+        }
+      }
+
+      if (changed) {
+        const save = page.locator('button:has-text("Save")').last();
+        if (await save.isVisible().catch(() => false)) await save.click().catch(() => {});
+        await page.waitForTimeout(1500);
+      } else {
+        console.log(chalk.gray('⚙️  Flow agent already configured for unattended runs.'));
+      }
+      this.agentConfigured.add(key);
+
+      // Reload to dismiss the settings sub-panel.
+      await page.goto(page.url(), { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
       await page.waitForTimeout(6000);
     } catch {
       // best effort — handleAssistantApproval covers the confirm prompt otherwise
     }
   }
 
-  /** Best-effort: click "New session" so this generation starts context-free. */
-  public static async startFreshSession(page: Page): Promise<void> {
+  /**
+   * Click "New session" so this generation starts with no prior conversation
+   * context. `openAssistantPanel()` must have run first, so this is a single
+   * deterministic check, not a polling loop.
+   *
+   * A missing "New session" control is a SUPPORTED degraded mode, not an error:
+   * every prompt is wrapped in a self-contained imperative directive and output
+   * is selected by before/after asset-id diff, so leftover conversation context
+   * cannot corrupt a result — at worst it makes the assistant chattier. Returns
+   * whether a fresh session was actually started.
+   */
+  public static async startFreshSession(page: Page): Promise<boolean> {
     for (const selector of FLOW_SELECTORS.chat.newSession) {
-      try {
-        const btn = page.locator(selector).first();
-        if (await btn.isVisible().catch(() => false)) {
-          console.log(chalk.cyan('👉 Starting a fresh assistant session...'));
-          await btn.click().catch(() => {});
-          await page.waitForTimeout(2500);
-          return;
-        }
-      } catch {
-        // continue
+      const btn = page.locator(selector).first();
+      if (await btn.isVisible().catch(() => false)) {
+        console.log(chalk.cyan('👉 Starting a fresh assistant session.'));
+        await btn.click().catch(() => {});
+        await page.waitForTimeout(2500);
+        return true;
       }
     }
-    console.log(chalk.gray('(no "New session" control found — continuing in the current session)'));
+    console.log(
+      chalk.gray('ℹ️  No "New session" control — continuing in the current session (supported: prompts are self-contained).')
+    );
+    return false;
   }
 
   /** Count assistant response blocks currently rendered (for nudge detection). */
@@ -381,46 +439,6 @@ export class FlowImageGenerator {
   }
 
   /**
-   * Switches active generation model to Image FX / Imagen.
-   */
-  public static async switchModelToImage(page: Page): Promise<void> {
-    const modelPillSelectors = [
-      'button:has-text("Veo")',
-      'div:has-text("Veo")',
-      'button:has-text("Nano Banana")',
-      'div:has-text("Nano Banana")',
-      'button[aria-label*="model" i]',
-    ];
-
-    for (const selector of modelPillSelectors) {
-      try {
-        const pill = page.locator(selector).first();
-        if (await pill.isVisible().catch(() => false)) {
-          const text = (await pill.innerText().catch(() => '')).toLowerCase();
-          if (text.includes('imagen') || text.includes('image')) {
-            return; // Already image model
-          }
-          console.log(chalk.cyan(`👉 Switching model away from "${text.trim()}" to Image model...`));
-          await pill.click();
-          await page.waitForTimeout(1000);
-
-          const imageOption = page.locator(
-            'div[role="menuitem"]:has-text("Imagen"), button:has-text("Imagen"), [role="option"]:has-text("Imagen"), [role="menuitem"]:has-text("Nano Banana")'
-          ).first();
-
-          if (await imageOption.isVisible().catch(() => false)) {
-            await imageOption.click();
-            await page.waitForTimeout(1500);
-            return;
-          }
-        }
-      } catch {
-        // continue
-      }
-    }
-  }
-
-  /**
    * Attaches reference/source images into the chat composer via the "+" media
    * picker: open it, upload the files, then "Add to Prompt". Used for scene
    * keyframe master references and for the image-to-video source frame.
@@ -522,10 +540,11 @@ export class FlowImageGenerator {
     // 2. Credit & Paywall Pre-Flight Check
     await this.verifyNoBillingModals(page);
 
-    // 3. One-time: make the agent auto-generate (reloads the page). Then open
-    //    the assistant panel and start a FRESH session so no prior conversation
-    //    context ("I already made X — want Y next?") derails this generation.
-    await this.setAgentAutoGenerate(page);
+    // 3. One-time: configure the agent (auto-generate + video model; reloads the
+    //    page). Then open the assistant panel and start a FRESH session so no
+    //    prior conversation context ("I already made X — want Y next?") derails
+    //    this generation.
+    await this.configureAgent(page, { videoModel: options.agentVideoModel });
     await this.openAssistantPanel(page);
     await this.startFreshSession(page);
     await this.verifyNoBillingModals(page);
@@ -609,15 +628,21 @@ export class FlowImageGenerator {
 
   /**
    * The assistant asks "kick off this generation, costing N credits?" with
-   * Approve / "Approve, do not ask again" / Reject rows (the "Confirm before
-   * generating" setting is normally forced to Never by setAgentAutoGenerate, but
-   * a stray prompt still slips through occasionally). Click the NEWEST such
-   * prompt — older, already-resolved ones linger in the transcript and clicking
-   * those is a no-op — and strongly prefer "do not ask again" so it stops for
-   * the rest of the run. The rows aren't <button>s, so match on text and click
-   * the nearest clickable ancestor. Returns true if it clicked something.
+   * Approve / "Approve, do not ask again" / Reject rows (`configureAgent`
+   * normally forces "Confirm before generating" → Never, but a stray prompt
+   * still slips through occasionally). Click the NEWEST such prompt — older,
+   * already-resolved ones linger in the transcript and clicking those is a
+   * no-op — and strongly prefer "do not ask again" so it stops for the rest of
+   * the run. The rows aren't <button>s, so match on text and click the nearest
+   * clickable ancestor. Returns true if it clicked something.
+   *
+   * Billing safety: this calls `verifyNoBillingModals` first, so it can never
+   * click through a "buy credits" / "add payment" / "upgrade" paywall — those
+   * throw and halt the run before any approval happens.
    */
   public static async handleAssistantApproval(page: Page): Promise<boolean> {
+    await this.verifyNoBillingModals(page);
+
     const byText = [
       page.getByText('Approve, do not ask again', { exact: true }),
       page.getByText(/^approve,?\s*don'?t ask again$/i),

@@ -39,8 +39,9 @@ describe('Generation-Specific Identity Tracking (Extraction Validation)', () => 
   function stubGeneration(savedContent: string, candidates: string[] = [MEDIA('new-asset')]) {
     vi.spyOn(FlowImageGenerator, 'enterCreationWorkspace').mockResolvedValue('https://labs.google/fx/tools/flow/project/abc');
     vi.spyOn(FlowImageGenerator, 'verifyNoBillingModals').mockResolvedValue();
+    vi.spyOn(FlowImageGenerator, 'configureAgent').mockResolvedValue();
     vi.spyOn(FlowImageGenerator, 'openAssistantPanel').mockResolvedValue();
-    vi.spyOn(FlowImageGenerator, 'startFreshSession').mockResolvedValue();
+    vi.spyOn(FlowImageGenerator, 'startFreshSession').mockResolvedValue(false);
     vi.spyOn(FlowImageGenerator, 'attachReferenceImages').mockResolvedValue();
     vi.spyOn(FlowImageGenerator, 'sendChatPrompt').mockResolvedValue();
     vi.spyOn(FlowImageGenerator, 'collectGeneratedMediaMap').mockResolvedValue(new Map());

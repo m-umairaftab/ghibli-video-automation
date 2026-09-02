@@ -16,6 +16,7 @@ vi.mock('../src/pipeline/browser-session.js', () => ({
 
 import { ScenePipelineRunner } from '../src/pipeline/scene-pipeline.js';
 import { MediaValidator } from '../src/pipeline/validator.js';
+import * as browserSession from '../src/pipeline/browser-session.js';
 
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const tmpRoot = path.resolve(__dirname, '../.test-scene-pipeline-tmp');
@@ -25,7 +26,11 @@ interface SetupOpts {
   refsGenerated?: boolean;
   scene2?: { status: string; attempts?: number };
   writeScene2Media?: boolean;
+  allScenesComplete?: boolean;
+  flowWorkspaceUrl?: string;
 }
+
+const WORKSPACE_URL = 'https://labs.google/fx/tools/flow/project/persisted-123';
 
 function setupProject(opts: SetupOpts = {}): void {
   const story = buildSampleStory({ id: PROJECT_ID });
@@ -45,6 +50,7 @@ function setupProject(opts: SetupOpts = {}): void {
     locations: {},
     scenes: {},
   };
+  if (opts.flowWorkspaceUrl) state.flowWorkspaceUrl = opts.flowWorkspaceUrl;
   const characters = state.characters as Record<string, unknown>;
   const locations = state.locations as Record<string, unknown>;
   const scenes = state.scenes as Record<string, unknown>;
@@ -74,6 +80,23 @@ function setupProject(opts: SetupOpts = {}): void {
   if (opts.writeScene2Media) {
     fs.writeFileSync(path.join(projDir, 'scenes', 'scene-02', 'image.png'), PNG_MAGIC);
     fs.writeFileSync(path.join(projDir, 'scenes', 'scene-02', 'video.mp4'), Buffer.alloc(1024, 1));
+  }
+
+  if (opts.allScenesComplete) {
+    for (const sc of story.scenes) {
+      const dir = path.join(projDir, 'scenes', `scene-0${sc.sceneNumber}`);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'image.png'), PNG_MAGIC);
+      fs.writeFileSync(path.join(dir, 'video.mp4'), Buffer.alloc(1024, 1));
+      scenes[String(sc.sceneNumber)] = {
+        sceneNumber: sc.sceneNumber,
+        status: 'COMPLETED',
+        planHash: computeSceneHash(sc),
+        attempts: 1,
+        imagePath: `scenes/scene-0${sc.sceneNumber}/image.png`,
+        videoPath: `scenes/scene-0${sc.sceneNumber}/video.mp4`,
+      };
+    }
   }
 
   fs.writeFileSync(path.join(projDir, 'pipeline-state.json'), JSON.stringify(state, null, 2));
@@ -138,5 +161,34 @@ describe('ScenePipelineRunner — preflight gating & browser routing (no real br
     vi.spyOn(MediaValidator, 'validateVideo').mockReturnValue({ valid: true, sizeBytes: 1024, durationSeconds: 10 });
     const runner = new ScenePipelineRunner({ projectId: PROJECT_ID, projectsDir: tmpRoot });
     expect(runner.planScenes({ only: [2] }).needsBrowser).toBe(true);
+  });
+
+  it('idempotent rerun: a fully-completed project needs no browser and generates nothing', async () => {
+    setupProject({ refsGenerated: true, allScenesComplete: true });
+    vi.spyOn(MediaValidator, 'validateVideo').mockReturnValue({ valid: true, sizeBytes: 1024, durationSeconds: 10 });
+    const runner = new ScenePipelineRunner({ projectId: PROJECT_ID, projectsDir: tmpRoot });
+
+    expect(runner.planScenes().needsBrowser).toBe(false);
+
+    const first = await runner.run();
+    expect(first.success).toBe(true);
+    expect(first.scenesCompleted).toBe(3);
+
+    // second run over the same completed project — still no browser, still fine
+    expect(runner.planScenes().needsBrowser).toBe(false);
+    const second = await runner.run();
+    expect(second.success).toBe(true);
+    expect(browserSession.ensureBrowserSession).not.toHaveBeenCalled();
+  });
+
+  it('reuses the persisted Flow workspace URL — never opens a bare landing page', async () => {
+    setupProject({ refsGenerated: true, flowWorkspaceUrl: WORKSPACE_URL });
+    const runner = new ScenePipelineRunner({ projectId: PROJECT_ID, projectsDir: tmpRoot });
+    // scene 2 has no media => a browser is needed; our mock throws, but records args
+    await expect(runner.run({ only: [2] })).rejects.toThrow('__BROWSER_SESSION_OPENED__');
+
+    expect(browserSession.ensureBrowserSession).toHaveBeenCalledTimes(1);
+    const [, sessionOpts] = (browserSession.ensureBrowserSession as any).mock.calls[0];
+    expect(sessionOpts.workspaceUrl).toBe(WORKSPACE_URL);
   });
 });

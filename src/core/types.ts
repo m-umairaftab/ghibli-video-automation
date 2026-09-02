@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { VIDEO_MODEL_IDS, DEFAULT_VIDEO_MODEL } from './config.js';
 
 export const CharacterAppearanceSchema = z.object({
   age: z.string(),
@@ -112,6 +113,17 @@ export type Scene = z.infer<typeof SceneSchema>;
 
 export const StoryConfigSchema = z.object({
   fps: z.number().int().positive().default(24),
+  /**
+   * Which Flow video model to drive. Per-project so a story can opt into a
+   * heavier model for a final pass. Validated here so `validate` fails fast on
+   * a typo rather than at generation time.
+   */
+  videoModel: z
+    .string()
+    .default(DEFAULT_VIDEO_MODEL)
+    .refine((m) => VIDEO_MODEL_IDS.includes(m), {
+      message: `videoModel must be one of: ${VIDEO_MODEL_IDS.join(', ')}`,
+    }),
 });
 export type StoryConfig = z.infer<typeof StoryConfigSchema>;
 

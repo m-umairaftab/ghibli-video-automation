@@ -14,3 +14,29 @@ export const DEFAULT_VIDEO_DURATION_TOLERANCE_S = 6;
 // one-time "Welcome to Flow" migration dialog — hit the canonical URL directly.
 export const DEFAULT_FLOW_URL = 'https://labs.google/fx/tools/flow';
 export const DEFAULT_VIDEO_DURATION_SECONDS = 10;
+
+// ---------------------------------------------------------------------------
+// Video model. The E2E-validated production model is 'omni-1.1-flash' (~10s
+// clips). The 'veo-3.1-*' entries are wired but unvalidated — only the label
+// mapping and one settings-panel click differ, so future experiments don't
+// need code changes beyond `story.config.videoModel`.
+// ---------------------------------------------------------------------------
+export const DEFAULT_VIDEO_MODEL = 'omni-1.1-flash';
+
+/** Model id -> the exact option label in Flow's "Video generation" model dropdown. */
+export const VIDEO_MODEL_LABELS: Record<string, string> = {
+  'omni-1.1-flash': 'Omni 1.1 Flash',
+  'veo-3.1-lite': 'Veo 3.1 - Lite',
+  'veo-3.1-fast': 'Veo 3.1 - Fast',
+  'veo-3.1-quality': 'Veo 3.1 - Quality',
+};
+
+export const VIDEO_MODEL_IDS = Object.keys(VIDEO_MODEL_LABELS);
+
+/** Resolve a model id (or an exact label) to its dropdown label. Throws on unknown. */
+export function videoModelLabel(model: string): string {
+  if (VIDEO_MODEL_LABELS[model]) return VIDEO_MODEL_LABELS[model];
+  const byLabel = Object.values(VIDEO_MODEL_LABELS).find((l) => l.toLowerCase() === model.toLowerCase());
+  if (byLabel) return byLabel;
+  throw new Error(`Unknown video model "${model}". Known models: ${VIDEO_MODEL_IDS.join(', ')}.`);
+}

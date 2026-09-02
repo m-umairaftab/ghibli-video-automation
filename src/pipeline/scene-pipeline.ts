@@ -283,6 +283,7 @@ export class ScenePipelineRunner {
               timeoutMs: DEFAULT_IMAGE_TIMEOUT_MS,
               debug: this.debug,
               flowWorkspaceUrl: state.flowWorkspaceUrl,
+              agentVideoModel: story.config.videoModel,
             });
 
             if (result.flowWorkspaceUrl && result.flowWorkspaceUrl !== state.flowWorkspaceUrl) {
@@ -330,6 +331,7 @@ export class ScenePipelineRunner {
               timeoutMs: DEFAULT_VIDEO_TIMEOUT_MS,
               debug: this.debug,
               flowWorkspaceUrl: state.flowWorkspaceUrl,
+              model: story.config.videoModel,
             });
 
             if (vidResult.flowWorkspaceUrl && vidResult.flowWorkspaceUrl !== state.flowWorkspaceUrl) {

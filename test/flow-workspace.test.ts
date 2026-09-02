@@ -7,21 +7,29 @@ describe('Flow Workspace Persistence', () => {
     vi.restoreAllMocks();
   });
 
-  it('navigates directly to flowWorkspaceUrl if provided and returns it', async () => {
+  it('reuses a provided flowWorkspaceUrl — navigates straight to it, never creates a new project', async () => {
+    const WS = 'https://labs.google/fx/tools/flow/project/persisted-abc';
+    const newProjectClick = vi.fn();
     const mockPage = {
       goto: vi.fn().mockResolvedValue(null),
       waitForTimeout: vi.fn(),
-      url: vi.fn().mockReturnValue('https://labs.google/fx/tools/image-fx/project/123'),
+      url: vi.fn().mockReturnValue(WS),
       frames: () => [],
-      locator: vi.fn().mockReturnValue({ first: vi.fn().mockReturnValue({ isVisible: vi.fn().mockResolvedValue(false) }) })
+      locator: vi.fn().mockImplementation((selector: string) => {
+        if (typeof selector === 'string' && /new project/i.test(selector)) {
+          return { first: () => ({ isVisible: vi.fn().mockResolvedValue(true), click: newProjectClick }) };
+        }
+        return { first: () => ({ isVisible: vi.fn().mockResolvedValue(false) }) };
+      }),
     } as unknown as Page;
 
     vi.spyOn(FlowImageGenerator as any, 'findInputAcrossFrames').mockResolvedValue(true);
 
-    const result = await FlowImageGenerator.enterCreationWorkspace(mockPage, 'https://labs.google/fx/tools/image-fx/project/123');
-    
-    expect(mockPage.goto).toHaveBeenCalledWith('https://labs.google/fx/tools/image-fx/project/123', expect.any(Object));
-    expect(result).toBe('https://labs.google/fx/tools/image-fx/project/123');
+    const result = await FlowImageGenerator.enterCreationWorkspace(mockPage, WS);
+
+    expect(mockPage.goto).toHaveBeenCalledWith(WS, expect.any(Object));
+    expect(result).toBe(WS);
+    expect(newProjectClick).not.toHaveBeenCalled(); // reuse, never recreate
   });
 
   it('polls for "New project" on the landing page, clicks it, and confirms the workspace loaded', async () => {

@@ -13,6 +13,8 @@ export interface VideoGenerationOptions {
   timeoutMs?: number;
   debug?: boolean;
   flowWorkspaceUrl?: string;
+  /** Video model id (see VIDEO_MODEL_LABELS). Selected once in the agent settings. */
+  model?: string;
 }
 
 /** True if the first bytes look like an MP4 (`ftyp`) or WebM/Matroska container. */
@@ -51,7 +53,7 @@ export class FlowVideoGenerator {
     // 1. Workspace + fresh session (context isolation).
     const flowWorkspaceUrl = await FlowImageGenerator.enterCreationWorkspace(page, options.flowWorkspaceUrl);
     await FlowImageGenerator.verifyNoBillingModals(page);
-    await FlowImageGenerator.setAgentAutoGenerate(page);
+    await FlowImageGenerator.configureAgent(page, { videoModel: options.model });
     await FlowImageGenerator.openAssistantPanel(page);
     await FlowImageGenerator.startFreshSession(page);
     await FlowImageGenerator.verifyNoBillingModals(page);

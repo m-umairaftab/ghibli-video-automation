@@ -11,6 +11,39 @@ Playwright browser automation (never a paid API).
 - **One Flow workspace per project, forever.** `pipeline-state.json.flowWorkspaceUrl` is created once (first `references` or `scenes` run) and reused on every subsequent run. If that URL exists but fails to resolve to a valid workspace, the correct behavior is to **throw and stop** — never fall back to clicking "New Project" (see `FlowImageGenerator.enterCreationWorkspace`).
 - **References before scenes, always.** `ScenePipelineRunner` hard-gates: no scene image/video generation starts until every character/location it needs has `status: GENERATED` in `pipeline-state.json`. Never bypass or weaken this gate.
 - **Never auto-attach a previous scene's image as a visual reference to the next scene.** This was tried in an earlier version and caused the model to copy the previous shot's composition instead of following the new scene's text. Reference images attached to a generation call must only be: (a) the master reference of each character in the scene, (b) the master reference of the scene's location. Nothing else, resolved live from `pipeline-state.json` at generation time — never baked into `story.json`.
+- **Never delete Flow-side assets.** Old/inert media in the persistent Flow project (superseded references, earlier experiments, JP-label or policy-rejected outputs) is left in place. There is no "trash asset" / "delete project" automation and there must not be — extraction is by before/after asset-id diff, so stale canvas assets are harmless.
+
+## Google Flow is a conversational assistant (as of 2026-09)
+
+The old "type into the prompt bar → click Generate → get 4 variations" ImageFX
+is gone. `labs.google/fx/tools/flow` is now an AI assistant chat that reasons
+about the prompt, may ask a follow-up, then drops results on a canvas that
+accumulates every generation in the project. The driver
+(`src/flow/image-generator.ts`, `src/flow/video-generator.ts`) adapts:
+
+- **Every generation is one imperative chat message.** The prompt is wrapped in
+  a self-contained directive ("generate one image / animate this exact image;
+  no questions, no text reply, no model sheet, no text in the image"). Output is
+  selected by diffing the set of `…/media.getMediaUrlRedirect?name=<uuid>` asset
+  ids before vs. after the message — never by "newest card".
+- **`Confirm before generating = Never` is a supported automation assumption.**
+  `FlowImageGenerator.configureAgent` sets it once per process (and selects the
+  video model). This spends the plan's *included* allowance and is **not** a
+  credit purchase; `verifyNoBillingModals` remains the hard guard and
+  `handleAssistantApproval` (which also calls `verifyNoBillingModals` first, and
+  prefers "Approve, do not ask again") is the fallback for a stray confirm.
+- **A missing "New session" control is a supported degraded mode**, not a
+  failure. `startFreshSession` does one deterministic check after
+  `openAssistantPanel` has confirmed the panel is hydrated; if the control isn't
+  there it continues in the current session — leftover conversation context
+  can't corrupt output because prompts are self-contained and selection is by
+  asset-id diff. `openAssistantPanel` itself is *not* optional and throws if the
+  chat panel never comes up.
+- **Video model is configurable** via `story.config.videoModel` (validated
+  against `VIDEO_MODEL_LABELS` in `src/core/config.ts`). E2E-validated:
+  `omni-1.1-flash` (~10s clips). `veo-3.1-{lite,fast,quality}` are wired but
+  unvalidated. `DEFAULT_VIDEO_DURATION_TOLERANCE_S` is generous because these
+  models have no fixed-length control.
 
 ## Content authoring — how story.json actually gets written
 

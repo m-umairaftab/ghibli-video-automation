@@ -272,6 +272,7 @@ export class MasterReferenceGenerator {
             timeoutMs: DEFAULT_MASTER_REFERENCE_TIMEOUT_MS,
             debug: this.debug,
             flowWorkspaceUrl: state.flowWorkspaceUrl,
+            agentVideoModel: story.config.videoModel,
           });
 
           if (result.flowWorkspaceUrl && result.flowWorkspaceUrl !== state.flowWorkspaceUrl) {
