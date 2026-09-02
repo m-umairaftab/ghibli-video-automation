@@ -53,6 +53,7 @@ export class FlowVideoGenerator {
     await FlowImageGenerator.verifyNoBillingModals(page);
     await FlowImageGenerator.openAssistantPanel(page);
     await FlowImageGenerator.startFreshSession(page);
+    await FlowImageGenerator.setAgentAutoGenerate(page);
     await FlowImageGenerator.verifyNoBillingModals(page);
 
     // 2. Attach the source keyframe.

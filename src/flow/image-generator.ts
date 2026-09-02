@@ -195,6 +195,43 @@ export class FlowImageGenerator {
     }
   }
 
+  /**
+   * Best-effort: set the composer's "Confirm before generating" to "Never" so
+   * the assistant generates directly instead of stopping to ask
+   * "kick off this generation, costing N credits?" on every scene/video. This
+   * uses the PRO plan's included generation allowance — it is NOT a credit
+   * purchase, and verifyNoBillingModals still halts on any real paywall.
+   * Idempotent: no-ops when already set. handleAssistantApproval is the
+   * fallback if the toggle can't be found.
+   */
+  public static async setAgentAutoGenerate(page: Page): Promise<void> {
+    try {
+      const tune = page.locator('button:has(i:text-is("tune")), button[aria-label*="setting" i]').last();
+      if (!(await tune.isVisible().catch(() => false))) return;
+      await tune.click().catch(() => {});
+      await page.waitForTimeout(1600);
+
+      const never = page
+        .locator('[role="radio"]:has-text("Never"), [role="radio"][aria-label*="Never" i], label:has-text("Never")')
+        .first();
+      if (await never.isVisible().catch(() => false)) {
+        const checked = await never.getAttribute('aria-checked').catch(() => null);
+        if (checked !== 'true') {
+          await never.click().catch(() => {});
+          await page.waitForTimeout(700);
+          const save = page.locator('button:has-text("Save")').last();
+          if (await save.isVisible().catch(() => false)) await save.click().catch(() => {});
+          await page.waitForTimeout(1500);
+          console.log(chalk.yellow('⚙️  Flow agent "Confirm before generating" → Never (for unattended runs).'));
+        }
+      }
+      await page.keyboard.press('Escape').catch(() => {});
+      await page.waitForTimeout(500);
+    } catch {
+      // best effort — handleAssistantApproval covers the confirm prompt otherwise
+    }
+  }
+
   /** Best-effort: click "New session" so this generation starts context-free. */
   public static async startFreshSession(page: Page): Promise<void> {
     for (const selector of FLOW_SELECTORS.chat.newSession) {
@@ -482,6 +519,7 @@ export class FlowImageGenerator {
     //    generation into a text reply instead of an image.
     await this.openAssistantPanel(page);
     await this.startFreshSession(page);
+    await this.setAgentAutoGenerate(page);
     await this.verifyNoBillingModals(page);
 
     // 4. Attach reference images (scenes only) into the chat composer.
@@ -561,30 +599,57 @@ export class FlowImageGenerator {
     return { imagePath: options.outputPath, flowWorkspaceUrl };
   }
 
+  /**
+   * The assistant asks "kick off this generation, costing N credits?" with
+   * Approve / "Approve, do not ask again" / Reject rows (the "Confirm before
+   * generating" setting defaults to Always). Click the NEWEST such prompt —
+   * older, already-resolved ones linger in the transcript and clicking those is
+   * a no-op — preferring "do not ask again" so the rest of the run stops
+   * prompting. Returns true if it clicked something.
+   */
   public static async handleAssistantApproval(page: Page): Promise<boolean> {
-    const approveLocators = [
-      page.getByText('Approve, do not ask again', { exact: false }),
-      page.getByText('Approve', { exact: false }),
-      page.locator('button:has-text("Approve")'),
-      page.locator('[role="button"]:has-text("Approve")'),
-      page.locator('div:has-text("Approve")'),
+    const rowSelectors = [
+      'button:has-text("Approve, do not ask again")',
+      '[role="button"]:has-text("Approve, do not ask again")',
+      '[role="menuitem"]:has-text("Approve, do not ask again")',
+      'button:has-text("Approve")',
+      '[role="button"]:has-text("Approve")',
+      '[role="menuitem"]:has-text("Approve")',
+      'button:has-text("Confirm")',
+      'button:has-text("Yes, generate")',
     ];
 
-    for (const loc of approveLocators) {
-      try {
-        const count = await loc.count().catch(() => 0);
-        for (let i = 0; i < count; i++) {
-          const el = loc.nth(i);
-          if (await el.isVisible().catch(() => false)) {
-            console.log(chalk.bold.green('👉 Clicking "Approve" button in Flow Assistant...'));
-            await el.click({ force: true }).catch(() => {});
-            await page.waitForTimeout(1500);
-            return true;
-          }
+    for (const selector of rowSelectors) {
+      const loc = page.locator(selector);
+      const n = await loc.count().catch(() => 0);
+      if (n === 0) continue;
+      const el = loc.last();
+      if (!(await el.isVisible().catch(() => false))) continue;
+
+      console.log(chalk.bold.green(`👉 Approving generation ("${selector.replace(/:has-text.*/, '')}")...`));
+      await el.scrollIntoViewIfNeeded().catch(() => {});
+      await el.click().catch(() => {});
+      await page.waitForTimeout(1200);
+
+      // If the "costing N credits" prompt is still up, click the button box hard.
+      const stillAsking = await page
+        .locator('text=/costing \\d+ credits|kick off this|would you like me to generate/i')
+        .last()
+        .isVisible()
+        .catch(() => false);
+      if (stillAsking) {
+        const handle = await el.elementHandle().catch(() => null);
+        if (handle) {
+          await page
+            .evaluate((node) => {
+              const btn = (node as HTMLElement).closest('button,[role="button"],[role="menuitem"]') as HTMLElement | null;
+              (btn || (node as HTMLElement)).click();
+            }, handle)
+            .catch(() => {});
+          await page.waitForTimeout(1200);
         }
-      } catch {
-        // continue
       }
+      return true;
     }
     return false;
   }
