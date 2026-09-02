@@ -190,6 +190,7 @@ export class StoryCompiler {
     const negatives = [
       'Zero character morphing, zero clothing recoloring or outfit redesign, zero facial alteration, zero architectural distortion.',
       'Do NOT redesign or replace established characters or locations.',
+      'No text, letters, words, numbers, captions, subtitles, watermarks, logos, signage or writing of any kind anywhere in the frame; absolutely no Japanese, Chinese, Korean or other non-Latin characters.',
       ...scene.negativeConstraints,
     ];
     parts.push([`[NEGATIVE CONTINUITY CONSTRAINTS]`, ...negatives.map((n) => `- ${n}`)].join('\n'));

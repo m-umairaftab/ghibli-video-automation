@@ -94,6 +94,7 @@ export class LocationRegistry {
       `COMPOSITION & FRAMING: Clean architectural background establishing shot. Wide landscape composition, authentic Studio Ghibli painted background art. Absolutely zero human characters, zero character distractions. Pure environmental and structural layout.`,
       `LIGHTING & COLOR: Soft natural ambient daylight, rich watercolor texture gradients, clear architectural lines.`,
       `STRICT ARCHITECTURAL LOCK: Exact building geometry, roof tiles and materials, wooden beams, window shapes, and surrounding landscape features. Master reference anchor for location consistency across all scenes.`,
+      `NO TEXT OR ANNOTATIONS: Do not render any text, letters, words, numbers, labels, captions, titles, watermarks, logos or signage anywhere in the image. Absolutely no Japanese, Chinese, Korean or other non-Latin characters. Pure environment painting only.`,
     ].join('\n\n');
   }
 }

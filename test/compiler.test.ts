@@ -112,6 +112,13 @@ describe('StoryCompiler prompt compilation', () => {
     expect(imagePrompt).not.toContain('[COMPOSITION INTEGRITY]');
   });
 
+  it('forbids rendered text / non-Latin script in every scene image prompt', () => {
+    story.scenes.forEach((scene) => {
+      const imagePrompt = StoryCompiler.compileImagePrompt(scene, story, charRegistry, locRegistry);
+      expect(imagePrompt).toMatch(/No text[\s\S]*non-Latin characters/);
+    });
+  });
+
   it('keeps forward-looking continuity (currentSceneEnding/nextSceneTransition) out of the static image prompt', () => {
     const scene = story.scenes[1]; // ends with "places a steaming cup..."
     const imagePrompt = StoryCompiler.compileImagePrompt(scene, story, charRegistry, locRegistry);
