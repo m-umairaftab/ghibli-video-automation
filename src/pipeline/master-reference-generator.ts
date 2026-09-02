@@ -1,16 +1,16 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import * as crypto from 'crypto';
-import { execSync } from 'child_process';
 import chalk from 'chalk';
 import { BrowserManager } from '../browser/context.js';
-import { FlowClient } from '../flow/client.js';
 import { FlowImageGenerator } from '../flow/image-generator.js';
 import { ProjectStore } from '../storage/project-store.js';
 import { MediaValidator } from './validator.js';
 import { Story } from '../core/types.js';
-import { CharacterRegistry } from '../story/characters.js';
-import { LocationRegistry } from '../story/locations.js';
+import { StoryCompiler } from '../story/compiler.js';
+import { diffStory, EntityDiff } from './dependency.js';
+import { ProjectStateManager } from './project-state.js';
+import { ensureBrowserSession, resetWorkspaceForNext } from './browser-session.js';
+import { DEFAULT_FLOW_URL, DEFAULT_MASTER_REFERENCE_TIMEOUT_MS } from '../core/config.js';
 
 export interface MasterReferenceGeneratorOptions {
   projectId: string;
@@ -20,31 +20,51 @@ export interface MasterReferenceGeneratorOptions {
   debug?: boolean;
 }
 
+export interface ReferenceGenerateOptions {
+  /** Restrict to these character/location IDs. Omit to process everything pending/stale. */
+  only?: string[];
+  /** Regenerate even if the current reference is valid and up to date. */
+  force?: boolean;
+}
+
+interface ReferenceTarget {
+  type: 'character' | 'location';
+  id: string;
+  name: string;
+  outputPath: string;
+  promptPath: string;
+  prompt: string;
+  definitionHash: string;
+}
+
 export interface ReferenceItemResult {
   id: string;
   name: string;
   type: 'character' | 'location';
   path: string;
   status: 'GENERATED' | 'SKIPPED' | 'FAILED';
-  valid: boolean;
   sizeBytes: number;
-  width?: number;
-  height?: number;
-  prompt: string;
-  hash?: string;
   error?: string;
 }
 
-export interface MasterReferenceRunResult {
+export interface ReferenceRunResult {
   success: boolean;
   projectId: string;
-  totalReferences: number;
-  generatedCount: number;
-  skippedCount: number;
   items: ReferenceItemResult[];
+  flowWorkspaceUrl?: string;
   error?: string;
 }
 
+/**
+ * Generates and validates master reference images for characters and
+ * locations. References are the hard prerequisite the scene pipeline gates
+ * on (architecture item 4) — a scene is never generated until every
+ * character/location it needs is GENERATED here.
+ *
+ * Unlike v1, this always reuses the project's persisted Flow workspace (via
+ * ProjectStateManager.flowWorkspaceUrl) so references and scenes never end up
+ * split across two different Flow projects.
+ */
 export class MasterReferenceGenerator {
   private projectId: string;
   private projectStore: ProjectStore;
@@ -57,274 +77,200 @@ export class MasterReferenceGenerator {
     this.projectId = options.projectId;
     this.projectStore = new ProjectStore();
     this.browserManager = new BrowserManager(options.profileDir || './.browser-profile');
-    this.flowUrl = options.flowUrl || 'https://labs.google/fx/tools/image-fx';
+    this.flowUrl = options.flowUrl || DEFAULT_FLOW_URL;
     this.headless = options.headless ?? false;
     this.debug = options.debug ?? false;
   }
 
-  /**
-   * Reads image dimensions using ffprobe safely.
-   */
-  public static getImageDimensions(imagePath: string): { width: number; height: number } | null {
-    try {
-      const probeOut = execSync(
-        `ffprobe -v quiet -print_format json -show_streams "${imagePath}"`,
-        { encoding: 'utf-8' }
-      );
-      const data = JSON.parse(probeOut);
-      const stream = data.streams?.[0];
-      if (stream && stream.width && stream.height) {
-        return { width: stream.width, height: stream.height };
-      }
-    } catch {
-      // ignore
-    }
-    return null;
-  }
-
-  /**
-   * Calculates SHA-256 hash of a file on disk.
-   */
-  public static getFileHash(filePath: string): string {
-    const fileBuffer = fs.readFileSync(filePath);
-    const hashSum = crypto.createHash('sha256');
-    hashSum.update(fileBuffer);
-    return hashSum.digest('hex');
-  }
-
-  /**
-   * Generates or validates all master reference images for characters and locations in the story.
-   */
-  public async generateAll(): Promise<MasterReferenceRunResult> {
-    const story: Story = this.projectStore.getStory(this.projectId);
-    const projDir = this.projectStore.getProjectDir(this.projectId);
-    const charactersDir = path.join(projDir, 'characters');
-    const locationsDir = path.join(projDir, 'locations');
-    const logsDir = path.join(projDir, 'logs');
-
-    if (!fs.existsSync(charactersDir)) fs.mkdirSync(charactersDir, { recursive: true });
-    if (!fs.existsSync(locationsDir)) fs.mkdirSync(locationsDir, { recursive: true });
-    if (!fs.existsSync(logsDir)) fs.mkdirSync(logsDir, { recursive: true });
-
-    const stateFile = path.join(projDir, 'master-references-state.json');
-    const items: ReferenceItemResult[] = [];
-
-    console.log(chalk.bold.magenta('\n==============================================================='));
-    console.log(chalk.bold.magenta(`🎨 MASTER REFERENCE PRE-FLIGHT GENERATION`));
-    console.log(chalk.bold.magenta(`Project: ${this.projectId}`));
-    console.log(chalk.bold.magenta('===============================================================\n'));
-
-    // 1. Collect all characters and locations to generate
-    const charRegistry = new CharacterRegistry(story.characters);
-    const locRegistry = new LocationRegistry(story.locations);
-
-    const pendingTasks: Array<{
-      type: 'character' | 'location';
-      id: string;
-      name: string;
-      outputPath: string;
-      prompt: string;
-    }> = [];
+  private buildTargets(
+    story: Story,
+    charHashById: Map<string, EntityDiff>,
+    locHashById: Map<string, EntityDiff>,
+    onlyIds?: Set<string>
+  ): ReferenceTarget[] {
+    const targets: ReferenceTarget[] = [];
 
     for (const char of story.characters) {
-      const charPath = charRegistry.getReferenceImagePath(char.id, projDir);
-      const prompt = char.masterPrompt || CharacterRegistry.buildMasterReferencePrompt(char);
-      pendingTasks.push({
+      if (onlyIds && !onlyIds.has(char.id)) continue;
+      targets.push({
         type: 'character',
         id: char.id,
         name: char.name,
-        outputPath: charPath,
-        prompt,
+        outputPath: this.projectStore.characterImagePath(this.projectId, char.id),
+        promptPath: path.join(this.projectStore.charactersDir(this.projectId), `${char.id}.prompt.txt`),
+        prompt: StoryCompiler.buildCharacterMasterPrompt(story, char.id),
+        definitionHash: charHashById.get(char.id)!.hash,
       });
     }
-
     for (const loc of story.locations) {
-      const locPath = locRegistry.getReferenceImagePath(loc.id, projDir);
-      const prompt = loc.masterPrompt || LocationRegistry.buildMasterReferencePrompt(loc);
-      pendingTasks.push({
+      if (onlyIds && !onlyIds.has(loc.id)) continue;
+      targets.push({
         type: 'location',
         id: loc.id,
         name: loc.name,
-        outputPath: locPath,
-        prompt,
+        outputPath: this.projectStore.locationImagePath(this.projectId, loc.id),
+        promptPath: path.join(this.projectStore.locationsDir(this.projectId), `${loc.id}.prompt.txt`),
+        prompt: StoryCompiler.buildLocationMasterPrompt(story, loc.id),
+        definitionHash: locHashById.get(loc.id)!.hash,
       });
     }
+    return targets;
+  }
 
-    // 2. Check if any task needs browser generation
-    let needsBrowser = false;
-    for (const task of pendingTasks) {
-      const check = MediaValidator.validateImage(task.outputPath);
-      if (!check.valid) {
-        needsBrowser = true;
-        break;
+  /**
+   * @param sharedPage When provided (by the `run` orchestrator), reuses this
+   *   already-open page instead of launching/closing its own browser, so
+   *   references + scenes share one continuous browser session.
+   */
+  public async generate(options: ReferenceGenerateOptions = {}, sharedPage?: any): Promise<ReferenceRunResult> {
+    const story = this.projectStore.getStory(this.projectId);
+    const projDir = this.projectStore.getProjectDir(this.projectId);
+    const logsDir = this.projectStore.logsDir(this.projectId);
+    this.projectStore.scaffoldProject(this.projectId);
+
+    const stateManager = new ProjectStateManager(projDir);
+    let state = stateManager.initOrLoad(this.projectId);
+    const diff = diffStory(story, state);
+    const charHashById = new Map(diff.characters.map((c) => [c.id, c]));
+    const locHashById = new Map(diff.locations.map((l) => [l.id, l]));
+
+    const onlySet = options.only && options.only.length > 0 ? new Set(options.only) : undefined;
+    if (onlySet) {
+      const knownIds = new Set([...story.characters.map((c) => c.id), ...story.locations.map((l) => l.id)]);
+      const unknownIds = [...onlySet].filter((id) => !knownIds.has(id));
+      if (unknownIds.length > 0) {
+        throw new Error(`--only referenced unknown character/location ID(s): ${unknownIds.join(', ')}. Check story.json for the correct IDs.`);
+      }
+    }
+    const allTargets = this.buildTargets(story, charHashById, locHashById, onlySet);
+
+    const items: ReferenceItemResult[] = [];
+    const pending: ReferenceTarget[] = [];
+
+    for (const target of allTargets) {
+      const existing = target.type === 'character' ? state.characters[target.id] : state.locations[target.id];
+      const diffEntry = target.type === 'character' ? charHashById.get(target.id)! : locHashById.get(target.id)!;
+      const existingAbsPath = existing?.referenceImagePath ? path.resolve(projDir, existing.referenceImagePath) : undefined;
+      const existingValid = existingAbsPath ? MediaValidator.validateImage(existingAbsPath).valid : false;
+
+      const needsGeneration = options.force || diffEntry.isNew || diffEntry.changed || existing?.status !== 'GENERATED' || !existingValid;
+
+      if (!needsGeneration && existingAbsPath) {
+        items.push({
+          id: target.id,
+          name: target.name,
+          type: target.type,
+          path: existingAbsPath,
+          status: 'SKIPPED',
+          sizeBytes: fs.statSync(existingAbsPath).size,
+        });
+      } else {
+        pending.push(target);
       }
     }
 
-    let page: any = null;
-    let generatedCount = 0;
-    let skippedCount = 0;
+    if (pending.length === 0) {
+      return { success: true, projectId: this.projectId, items, flowWorkspaceUrl: state.flowWorkspaceUrl };
+    }
+
+    console.log(chalk.bold.magenta('\n==============================================================='));
+    console.log(chalk.bold.magenta(`🎨 MASTER REFERENCE GENERATION (${pending.length} pending)`));
+    console.log(chalk.bold.magenta(`Project: ${this.projectId}`));
+    console.log(chalk.bold.magenta('===============================================================\n'));
+
+    const ownsBrowser = !sharedPage;
+    const page: any = sharedPage || (await ensureBrowserSession(this.browserManager, {
+      flowUrl: this.flowUrl,
+      workspaceUrl: state.flowWorkspaceUrl,
+      headless: this.headless,
+      debug: this.debug,
+    }));
+
     let hasError = false;
     let errorMessage = '';
+    const seenHashes = new Map<string, string>();
 
-    if (needsBrowser) {
-      console.log(chalk.yellow('🚀 Launching browser for master reference generation...'));
-      await this.browserManager.launch({ headless: this.headless });
-      page = await this.browserManager.getPage();
+    for (const [id, s] of Object.entries(state.characters)) {
+      if (s.referenceHash) seenHashes.set(s.referenceHash, id);
+    }
+    for (const [id, s] of Object.entries(state.locations)) {
+      if (s.referenceHash) seenHashes.set(s.referenceHash, id);
     }
 
     try {
-      if (page) {
-        console.log(chalk.yellow(`⏳ Navigating to Google Flow: ${this.flowUrl}`));
-        await page.goto(this.flowUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
-
-        const flowClient = new FlowClient({
-          profileDir: this.browserManager.getProfileDir(),
-          flowUrl: this.flowUrl,
-          headless: this.headless,
-          debug: this.debug,
-        });
-        await flowClient.ensureAuthenticated(page);
-      }
-
-      // Track existing generated hashes to strictly guard against duplicates
-      const seenHashes = new Map<string, string>(); // hash -> id
-
-      // 3. Process each reference task
-      for (let idx = 0; idx < pendingTasks.length; idx++) {
-        const task = pendingTasks[idx];
-        const label = `[${idx + 1}/${pendingTasks.length}] ${task.type.toUpperCase()}: ${task.name} (${task.id})`;
-
+      for (let idx = 0; idx < pending.length; idx++) {
+        const target = pending[idx];
+        const label = `[${idx + 1}/${pending.length}] ${target.type.toUpperCase()}: ${target.name} (${target.id})`;
         console.log(chalk.bold.cyan(`\n---------------------------------------------------------------`));
         console.log(chalk.bold.cyan(label));
         console.log(chalk.bold.cyan(`---------------------------------------------------------------`));
-        console.log(chalk.gray(`Output: ${task.outputPath}`));
-        console.log(chalk.white(`\n📌 Master Reference Prompt:\n"${task.prompt}"\n`));
 
-        // Idempotency check
-        const existingCheck = MediaValidator.validateImage(task.outputPath);
-        if (existingCheck.valid) {
-          console.log(chalk.green(`✓ Valid master reference already exists on disk (${(existingCheck.sizeBytes / 1024).toFixed(1)} KB). Skipping.`));
-          const dims = MasterReferenceGenerator.getImageDimensions(task.outputPath);
-          const hash = MasterReferenceGenerator.getFileHash(task.outputPath);
-          seenHashes.set(hash, task.id);
+        const statusUpdate = target.type === 'character' ? stateManager.updateCharacter.bind(stateManager) : stateManager.updateLocation.bind(stateManager);
+        statusUpdate(target.id, { status: 'GENERATING' });
 
-          items.push({
-            id: task.id,
-            name: task.name,
-            type: task.type,
-            path: task.outputPath,
-            status: 'SKIPPED',
-            valid: true,
-            sizeBytes: existingCheck.sizeBytes,
-            width: dims?.width,
-            height: dims?.height,
-            prompt: task.prompt,
-            hash,
-          });
-          skippedCount++;
-          continue;
-        }
-
-        // Generate missing reference via Flow
         try {
-          console.log(chalk.yellow(`⏳ Generating master reference image on Google Flow...`));
-
-          // Strict Billing Protection
           await FlowImageGenerator.verifyNoBillingModals(page);
 
-          await FlowImageGenerator.generateImage(page, task.prompt, {
-            outputPath: task.outputPath,
+          const result = await FlowImageGenerator.generateImage(page, target.prompt, {
+            outputPath: target.outputPath,
             logsDir,
-            timeoutMs: 180000,
+            timeoutMs: DEFAULT_MASTER_REFERENCE_TIMEOUT_MS,
             debug: this.debug,
+            flowWorkspaceUrl: state.flowWorkspaceUrl,
           });
 
-          // Validate generated PNG
-          const postCheck = MediaValidator.validateImage(task.outputPath);
+          if (result.flowWorkspaceUrl && result.flowWorkspaceUrl !== state.flowWorkspaceUrl) {
+            state = stateManager.setFlowWorkspaceUrl(result.flowWorkspaceUrl);
+          }
+
+          const postCheck = MediaValidator.validateImage(target.outputPath);
           if (!postCheck.valid) {
             throw new Error(`Generated reference failed validation: ${postCheck.error}`);
           }
 
-          const dims = MasterReferenceGenerator.getImageDimensions(task.outputPath);
-          const hash = MasterReferenceGenerator.getFileHash(task.outputPath);
-
-          // Duplicate detection guard: Ensure newly generated image is NOT identical to an already generated reference
+          const hash = FlowImageGenerator.getHash(target.outputPath);
           if (seenHashes.has(hash)) {
-            const conflictId = seenHashes.get(hash);
             throw new Error(
-              `Duplicate reference detected! Output image is identical in SHA-256 hash (${hash.slice(0, 8)}) to previously generated asset "${conflictId}". Stale DOM image capture prevented.`
+              `Duplicate reference detected! Output is byte-identical (sha256 ${hash.slice(0, 8)}) to already-generated asset "${seenHashes.get(hash)}". Stale DOM capture prevented.`
             );
           }
-          seenHashes.set(hash, task.id);
+          seenHashes.set(hash, target.id);
 
-          console.log(
-            chalk.bold.green(
-              `✅ Successfully generated and validated ${task.name} (${(postCheck.sizeBytes / 1024).toFixed(1)} KB${
-                dims ? `, ${dims.width}x${dims.height}` : ''
-              }, hash: ${hash.slice(0, 8)})`
-            )
-          );
+          fs.writeFileSync(target.promptPath, target.prompt, 'utf-8');
 
-          items.push({
-            id: task.id,
-            name: task.name,
-            type: task.type,
-            path: task.outputPath,
+          const relPath = path.relative(projDir, target.outputPath);
+          statusUpdate(target.id, {
             status: 'GENERATED',
-            valid: true,
-            sizeBytes: postCheck.sizeBytes,
-            width: dims?.width,
-            height: dims?.height,
-            prompt: task.prompt,
-            hash,
+            definitionHash: target.definitionHash,
+            referenceImagePath: relPath,
+            referenceHash: hash,
+            generatedAt: new Date().toISOString(),
+            error: undefined,
           });
-          generatedCount++;
 
-          // Reset workspace view between reference generations
-          if (idx < pendingTasks.length - 1 && page) {
-            await page.keyboard.press('Escape').catch(() => {});
-            await page.waitForTimeout(1000);
-            await FlowImageGenerator.enterCreationWorkspace(page);
-          }
+          console.log(chalk.bold.green(`✅ Generated ${target.name} (${(postCheck.sizeBytes / 1024).toFixed(1)} KB, hash: ${hash.slice(0, 8)})`));
+          items.push({ id: target.id, name: target.name, type: target.type, path: target.outputPath, status: 'GENERATED', sizeBytes: postCheck.sizeBytes });
         } catch (genErr: any) {
-          console.error(chalk.bold.red(`❌ Failed to generate reference for ${task.name}: ${genErr.message}`));
-          items.push({
-            id: task.id,
-            name: task.name,
-            type: task.type,
-            path: task.outputPath,
-            status: 'FAILED',
-            valid: false,
-            sizeBytes: 0,
-            prompt: task.prompt,
-            error: genErr.message,
-          });
+          console.error(chalk.bold.red(`❌ Failed to generate reference for ${target.name}: ${genErr.message}`));
+          statusUpdate(target.id, { status: 'FAILED', error: genErr.message });
+          items.push({ id: target.id, name: target.name, type: target.type, path: target.outputPath, status: 'FAILED', sizeBytes: 0, error: genErr.message });
           hasError = true;
           errorMessage = genErr.message;
-          break; // Stop immediately on failure
+          break;
+        }
+
+        // Deliberately OUTSIDE the try/catch above: this used to sit inside
+        // it, so a nav hiccup preparing for the next character/location would
+        // land in the catch block and overwrite the item that just succeeded
+        // back to FAILED.
+        if (idx < pending.length - 1) {
+          await resetWorkspaceForNext(page, state.flowWorkspaceUrl, target.name);
         }
       }
 
-      // 4. Persist state
-      const statePayload = {
-        projectId: this.projectId,
-        updatedAt: new Date().toISOString(),
-        success: !hasError,
-        items,
-      };
-      fs.writeFileSync(stateFile, JSON.stringify(statePayload, null, 2));
-
-      return {
-        success: !hasError,
-        projectId: this.projectId,
-        totalReferences: pendingTasks.length,
-        generatedCount,
-        skippedCount,
-        items,
-        error: hasError ? errorMessage : undefined,
-      };
+      return { success: !hasError, projectId: this.projectId, items, flowWorkspaceUrl: state.flowWorkspaceUrl, error: hasError ? errorMessage : undefined };
     } finally {
-      if (page) {
+      if (ownsBrowser) {
         await this.browserManager.close();
         console.log(chalk.gray('🔒 Persistent browser session closed.'));
       }

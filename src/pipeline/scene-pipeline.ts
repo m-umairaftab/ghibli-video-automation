@@ -2,21 +2,32 @@ import * as fs from 'fs';
 import * as path from 'path';
 import chalk from 'chalk';
 import { BrowserManager } from '../browser/context.js';
-import { FlowClient } from '../flow/client.js';
 import { FlowImageGenerator } from '../flow/image-generator.js';
 import { FlowVideoGenerator } from '../flow/video-generator.js';
 import { ProjectStore } from '../storage/project-store.js';
 import { MediaValidator } from './validator.js';
-import { PipelineStateManager, PipelineRunState } from './state.js';
-import { Scene } from '../core/types.js';
+import { ProjectState, ProjectStateManager } from './project-state.js';
+import { StoryCompiler } from '../story/compiler.js';
+import { applyCompileResult } from './apply-compile.js';
+import { ensureBrowserSession, resetWorkspaceForNext } from './browser-session.js';
+import { Scene, Story } from '../core/types.js';
+import { DEFAULT_FLOW_URL, DEFAULT_IMAGE_TIMEOUT_MS, DEFAULT_VIDEO_TIMEOUT_MS } from '../core/config.js';
 
-export interface PipelineRunnerOptions {
+export interface ScenePipelineOptions {
   projectId: string;
-  scenesCount?: number;
   profileDir?: string;
   flowUrl?: string;
   headless?: boolean;
   debug?: boolean;
+}
+
+export interface ScenesRunOptions {
+  /** Restrict to these exact scene numbers. */
+  only?: number[];
+  /** Run every scene numbered >= this. */
+  from?: number;
+  /** Regenerate even if valid media already exists. */
+  force?: boolean;
 }
 
 export interface SceneSummary {
@@ -27,321 +38,326 @@ export interface SceneSummary {
   videoValid: boolean;
   videoSizeMb: number;
   videoDurationSec: number;
-  imagePrompt: string;
-  motionPrompt: string;
-  referenceImagesCount?: number;
+  referenceImagesCount: number;
 }
 
-export interface PipelineRunResult {
+export interface ScenesRunResult {
   success: boolean;
   projectId: string;
+  scenesRequested: number[];
   scenesCompleted: number;
-  scenesRequested: number;
   summaries: SceneSummary[];
-  state: PipelineRunState;
   error?: string;
 }
 
+/**
+ * Generates scene keyframe images and image-to-video clips. Hard-gates on
+ * every required character/location reference being GENERATED first
+ * (architecture item 4) and resolves reference paths live from
+ * pipeline-state.json rather than from anything baked into story.json at
+ * planning time — the exact bug that let a v1 project keep attaching a
+ * previous scene's image as a reference even after that behavior was
+ * supposed to be disabled.
+ */
 export class ScenePipelineRunner {
   private projectId: string;
   private projectStore: ProjectStore;
-  private stateManager: PipelineStateManager;
   private browserManager: BrowserManager;
   private flowUrl: string;
   private headless: boolean;
   private debug: boolean;
 
-  constructor(options: PipelineRunnerOptions) {
+  constructor(options: ScenePipelineOptions) {
     this.projectId = options.projectId;
     this.projectStore = new ProjectStore();
-    const projDir = this.projectStore.getProjectDir(options.projectId);
-    this.stateManager = new PipelineStateManager(projDir);
     this.browserManager = new BrowserManager(options.profileDir || './.browser-profile');
-    this.flowUrl = options.flowUrl || 'https://labs.google/fx/tools/image-fx';
+    this.flowUrl = options.flowUrl || DEFAULT_FLOW_URL;
     this.headless = options.headless ?? false;
     this.debug = options.debug ?? false;
   }
 
+  private resolveTargetSceneNumbers(story: Story, options: ScenesRunOptions): number[] {
+    let numbers = story.scenes.map((s) => s.sceneNumber).sort((a, b) => a - b);
+    if (options.only && options.only.length > 0) {
+      const onlySet = new Set(options.only);
+      numbers = numbers.filter((n) => onlySet.has(n));
+    } else if (options.from !== undefined) {
+      numbers = numbers.filter((n) => n >= options.from!);
+    }
+    return numbers;
+  }
+
   /**
-   * Executes the multi-scene pipeline sequentially with full visual continuity, master references, idempotency, and state safety.
+   * Resolves each required character/location to its current, live
+   * reference image path from pipeline-state.json. Never a previous scene's
+   * image (architecture item 9) and never a path baked in at planning time.
    */
-  public async run(scenesToRun = 10): Promise<PipelineRunResult> {
+  private resolveReferencePaths(scene: Scene, state: ProjectState, projDir: string): string[] {
+    const paths: string[] = [];
+    for (const charId of scene.characterIds) {
+      const rel = state.characters[charId]?.referenceImagePath;
+      if (rel) paths.push(path.resolve(projDir, rel));
+    }
+    const locRel = state.locations[scene.locationId]?.referenceImagePath;
+    if (locRel) paths.push(path.resolve(projDir, locRel));
+    return paths;
+  }
+
+  private preflightMissingReferences(story: Story, state: ProjectState, targetSceneNumbers: Set<number>): string[] {
+    const missing = new Set<string>();
+    for (const scene of story.scenes) {
+      if (!targetSceneNumbers.has(scene.sceneNumber)) continue;
+      for (const charId of scene.characterIds) {
+        if (state.characters[charId]?.status !== 'GENERATED') missing.add(`character "${charId}" (${state.characters[charId]?.status || 'never generated'})`);
+      }
+      if (state.locations[scene.locationId]?.status !== 'GENERATED') {
+        missing.add(`location "${scene.locationId}" (${state.locations[scene.locationId]?.status || 'never generated'})`);
+      }
+    }
+    return Array.from(missing);
+  }
+
+  /**
+   * @param sharedPage When provided (by the `run` orchestrator), reuses this
+   *   already-open page instead of launching/closing its own browser.
+   */
+  public async run(options: ScenesRunOptions = {}, sharedPage?: any): Promise<ScenesRunResult> {
     const story = this.projectStore.getStory(this.projectId);
-    const projectId = this.projectId;
-    const projDir = this.projectStore.getProjectDir(projectId);
-    const logsDir = path.join(projDir, 'logs');
-    const charactersDir = path.join(projDir, 'characters');
-    const locationsDir = path.join(projDir, 'locations');
+    const projDir = this.projectStore.getProjectDir(this.projectId);
+    const logsDir = this.projectStore.logsDir(this.projectId);
+    this.projectStore.scaffoldProject(this.projectId);
 
-    if (!fs.existsSync(logsDir)) fs.mkdirSync(logsDir, { recursive: true });
-    if (!fs.existsSync(charactersDir)) fs.mkdirSync(charactersDir, { recursive: true });
-    if (!fs.existsSync(locationsDir)) fs.mkdirSync(locationsDir, { recursive: true });
+    const stateManager = new ProjectStateManager(projDir);
+    let state = stateManager.initOrLoad(this.projectId);
 
-    // Initialize or load existing run state
-    let runState = this.stateManager.initOrLoad(projectId, story.scenes.length, scenesToRun);
-    runState.status = 'RUNNING';
-    this.stateManager.save(runState);
+    // Always recompile fresh so prompts and staleness reflect the current
+    // story.json rather than a stale precomputed snapshot (fixes the v1 bug
+    // where a project's baked referenceImagePaths never updated after a
+    // config default changed).
+    const compileResult = StoryCompiler.compile(story, state);
+    if (compileResult.lint.errors.length > 0) {
+      throw new Error(`story.json has unresolved lint errors — run \`pnpm ghibli validate ${this.projectId}\` for details:\n- ${compileResult.lint.errors.join('\n- ')}`);
+    }
+    applyCompileResult(this.projectStore, stateManager, story, compileResult);
+    state = stateManager.load();
+
+    const targetSceneNumbers = this.resolveTargetSceneNumbers(story, options);
+    if (targetSceneNumbers.length === 0) {
+      throw new Error('No scenes matched the given --only/--from filter.');
+    }
+
+    // HARD PREFLIGHT GATE — architecture item 4: never start scene generation
+    // until every required character/location reference is GENERATED.
+    const missingRefs = this.preflightMissingReferences(story, state, new Set(targetSceneNumbers));
+    if (missingRefs.length > 0) {
+      throw new Error(
+        `Cannot generate scene(s) ${targetSceneNumbers.join(', ')}: the following references are not yet GENERATED:\n` +
+          missingRefs.map((m) => `  - ${m}`).join('\n') +
+          `\nRun \`pnpm ghibli references --project ${this.projectId}\` first.`
+      );
+    }
+
+    const compiledByNumber = new Map(compileResult.compiledScenes.map((cs) => [cs.sceneNumber, cs]));
 
     console.log(chalk.bold.magenta('\n==============================================================='));
-    console.log(chalk.bold.magenta(`🚀 STARTING MULTI-SCENE PIPELINE INTEGRATION RUN (Scenes: ${scenesToRun})`));
-    console.log(chalk.bold.magenta(`Project: ${projectId}`));
+    console.log(chalk.bold.magenta(`🚀 SCENE GENERATION (scenes: ${targetSceneNumbers.join(', ')})`));
+    console.log(chalk.bold.magenta(`Project: ${this.projectId}`));
     console.log(chalk.bold.magenta('===============================================================\n'));
 
-    // Check how many scenes need browser generation
+    // Decide if a browser session is needed at all (idempotency).
     let needsBrowser = false;
-    for (let i = 1; i <= scenesToRun; i++) {
-      const sceneDir = path.join(projDir, 'scenes', `scene-${String(i).padStart(2, '0')}`);
-      const imagePath = path.join(sceneDir, 'image.png');
-      const videoPath = path.join(sceneDir, 'raw-video.mp4');
-      const imgCheck = MediaValidator.validateImage(imagePath);
-      const vidCheck = MediaValidator.validateVideo(videoPath, 10, 2.5);
-      if (!imgCheck.valid || !vidCheck.valid) {
+    for (const n of targetSceneNumbers) {
+      const sceneDir = this.projectStore.sceneDir(this.projectId, n);
+      const imgCheck = MediaValidator.validateImage(path.join(sceneDir, 'image.png'));
+      const scene = story.scenes.find((s) => s.sceneNumber === n)!;
+      const vidCheck = MediaValidator.validateVideo(path.join(sceneDir, 'video.mp4'), scene.durationSeconds, 2.5);
+      if (options.force || !imgCheck.valid || !vidCheck.valid) {
         needsBrowser = true;
         break;
       }
     }
 
-    let page: any = null;
-    if (needsBrowser) {
-      // Launch single persistent browser session
-      await this.browserManager.launch({ headless: this.headless });
-      page = await this.browserManager.getPage();
-    }
+    const ownsBrowser = !sharedPage && needsBrowser;
+    const page: any =
+      sharedPage ||
+      (needsBrowser
+        ? await ensureBrowserSession(this.browserManager, {
+            flowUrl: this.flowUrl,
+            workspaceUrl: state.flowWorkspaceUrl,
+            headless: this.headless,
+            debug: this.debug,
+          })
+        : null);
 
     const summaries: SceneSummary[] = [];
     let hasFailure = false;
     let failureError = '';
 
+    // Precompute every scene's image path once, then track which are
+    // confirmed to exist on disk incrementally, so the cross-scene
+    // duplicate-hash guard below is O(n) total across the run instead of
+    // O(n^2) (re-deriving paths and re-stat'ing every other scene on every
+    // single scene that regenerates).
+    const sceneImagePathByNumber = new Map<number, string>(
+      story.scenes.map((s) => [s.sceneNumber, path.join(this.projectStore.sceneDir(this.projectId, s.sceneNumber), 'image.png')])
+    );
+    const knownExistingSceneImages = new Set<string>();
+    for (const p of sceneImagePathByNumber.values()) {
+      if (fs.existsSync(p)) knownExistingSceneImages.add(p);
+    }
+
     try {
-      if (page) {
-        // 1. Initial Flow Portal Navigation & Auth Check
-        console.log(chalk.yellow(`⏳ Navigating to Google Flow portal: ${this.flowUrl}`));
-        await page.goto(this.flowUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
-
-        const flowClient = new FlowClient({
-          profileDir: this.browserManager.getProfileDir(),
-          flowUrl: this.flowUrl,
-          headless: this.headless,
-          debug: this.debug,
-        });
-        await flowClient.ensureAuthenticated(page);
-      }
-
-      // 2. Sequential Scene Loop
-      for (let i = 1; i <= scenesToRun; i++) {
-        const scene = story.scenes.find((s) => s.sceneNumber === i);
-        if (!scene) {
-          throw new Error(`Scene ${i} not found in project story metadata.`);
-        }
-
-        console.log(chalk.bold.cyan(`\n---------------------------------------------------------------`));
-        console.log(chalk.bold.cyan(`🎬 EXECUTING SCENE ${i} / ${scenesToRun} [Phase: ${scene.phase}]`));
-        console.log(chalk.bold.cyan(`---------------------------------------------------------------`));
-        console.log(chalk.gray(`Narrative: "${scene.narrativePurpose}"`));
-        console.log(chalk.white(`\n📌 Scene ${i} Compiled Image Prompt:\n"${scene.imagePrompt}"`));
-        console.log(chalk.white(`\n📌 Scene ${i} Compiled Motion Prompt:\n"${scene.videoPrompt}"\n`));
-
-        const sceneDir = path.join(projDir, 'scenes', `scene-${String(i).padStart(2, '0')}`);
+      for (let idx = 0; idx < targetSceneNumbers.length; idx++) {
+        const n = targetSceneNumbers[idx];
+        const scene = story.scenes.find((s) => s.sceneNumber === n)!;
+        const compiled = compiledByNumber.get(n)!;
+        const sceneDir = this.projectStore.sceneDir(this.projectId, n);
         if (!fs.existsSync(sceneDir)) fs.mkdirSync(sceneDir, { recursive: true });
 
         const imagePath = path.join(sceneDir, 'image.png');
-        const videoPath = path.join(sceneDir, 'raw-video.mp4');
+        const videoPath = path.join(sceneDir, 'video.mp4');
 
-        // Resolve reference images for this scene
-        const existingReferenceImages = (scene.referenceImagePaths || []).filter((p) => fs.existsSync(p));
-        if (existingReferenceImages.length > 0) {
-          console.log(chalk.cyan(`🖼️  Active visual references for Scene ${i} (${existingReferenceImages.length}):`));
-          for (const ref of existingReferenceImages) {
-            console.log(chalk.gray(`   - ${path.basename(ref)}`));
-          }
-        }
+        const referencePaths = this.resolveReferencePaths(scene, state, projDir);
+        console.log(chalk.bold.cyan(`\n---------------------------------------------------------------`));
+        console.log(chalk.bold.cyan(`🎬 SCENE ${n} [Phase: ${scene.phase}]`));
+        console.log(chalk.bold.cyan(`---------------------------------------------------------------`));
+        console.log(chalk.gray(`Narrative: "${scene.narrativePurpose}"`));
+        console.log(chalk.cyan(`🖼️  Reference images (${referencePaths.length}): ${referencePaths.map((p) => path.basename(p)).join(', ') || 'none'}`));
 
-        const sceneSummary: SceneSummary = {
-          sceneNumber: i,
+        const summary: SceneSummary = {
+          sceneNumber: n,
           status: 'PENDING',
           imageValid: false,
           imageSizeMb: 0,
           videoValid: false,
           videoSizeMb: 0,
           videoDurationSec: 0,
-          imagePrompt: scene.imagePrompt,
-          motionPrompt: scene.videoPrompt,
-          referenceImagesCount: existingReferenceImages.length,
+          referenceImagesCount: referencePaths.length,
         };
 
-        try {
-          // --- STEP A: IMAGE GENERATION & IDEMPOTENCY ---
-          const imgCheck = MediaValidator.validateImage(imagePath);
-          if (imgCheck.valid) {
-            console.log(chalk.green(`✓ Valid keyframe image already exists on disk (${(imgCheck.sizeBytes / 1024).toFixed(1)} KB). Skipping image generation.`));
-            sceneSummary.imageValid = true;
-            sceneSummary.imageSizeMb = imgCheck.sizeBytes / 1024 / 1024;
-            this.stateManager.updateScene(i, {
-              status: 'IMAGE_COMPLETED',
-              imagePath,
-              imagePrompt: scene.imagePrompt,
-            });
-          } else {
-            console.log(chalk.yellow(`⏳ Keyframe image missing or invalid. Initiating Google Flow Image Generation with visual references...`));
-            this.stateManager.updateScene(i, {
-              status: 'IMAGE_GENERATING',
-              imagePath,
-              imagePrompt: scene.imagePrompt,
-              startedAt: new Date().toISOString(),
-              attempt: (runState.sceneStates[String(i)]?.attempt || 0) + 1,
-            });
+        const sceneState = state.scenes[String(n)];
+        const sceneIsStale = sceneState?.status === 'STALE';
+        let imageWasRegenerated = false;
 
-            // Pre-flight billing check
+        try {
+          // --- IMAGE ---
+          // A scene marked STALE by compile (its own authored content changed)
+          // must regenerate even though the old file on disk is still a
+          // perfectly valid PNG — file validity alone is not "up to date".
+          const imgCheck = MediaValidator.validateImage(imagePath);
+          if (!options.force && !sceneIsStale && imgCheck.valid) {
+            console.log(chalk.green(`✓ Valid keyframe image already exists (${(imgCheck.sizeBytes / 1024).toFixed(1)} KB). Skipping.`));
+            summary.imageValid = true;
+            summary.imageSizeMb = imgCheck.sizeBytes / 1024 / 1024;
+            stateManager.updateScene(n, { status: 'IMAGE_DONE', imagePath: path.relative(projDir, imagePath), imageHash: FlowImageGenerator.getHash(imagePath) });
+          } else {
+            imageWasRegenerated = true;
+            stateManager.updateScene(n, { status: 'IMAGE_GENERATING', attempts: (state.scenes[String(n)]?.attempts || 0) + 1, startedAt: new Date().toISOString() });
             await FlowImageGenerator.verifyNoBillingModals(page);
 
-            // Generate Image with reference images attached
-            const result = await FlowImageGenerator.generateImage(page, scene.imagePrompt, {
+            const result = await FlowImageGenerator.generateImage(page, compiled.imagePrompt, {
               outputPath: imagePath,
-              referenceImagePaths: scene.referenceImagePaths || [],
+              referenceImagePaths: referencePaths,
               logsDir,
-              timeoutMs: 180000,
+              timeoutMs: DEFAULT_IMAGE_TIMEOUT_MS,
               debug: this.debug,
-              flowWorkspaceUrl: runState.flowWorkspaceUrl,
+              flowWorkspaceUrl: state.flowWorkspaceUrl,
             });
 
-            if (result.flowWorkspaceUrl && result.flowWorkspaceUrl !== runState.flowWorkspaceUrl) {
-              runState = this.stateManager.updateState({ flowWorkspaceUrl: result.flowWorkspaceUrl });
+            if (result.flowWorkspaceUrl && result.flowWorkspaceUrl !== state.flowWorkspaceUrl) {
+              state = stateManager.setFlowWorkspaceUrl(result.flowWorkspaceUrl);
             }
 
-            // Validate generated image
             const postImgCheck = MediaValidator.validateImage(imagePath);
-            if (!postImgCheck.valid) {
-              throw new Error(`Generated image validation failed: ${postImgCheck.error}`);
-            }
+            if (!postImgCheck.valid) throw new Error(`Generated image validation failed: ${postImgCheck.error}`);
 
-            const dupCheck = MediaValidator.validateNonDuplicate(imagePath, scene.referenceImagePaths || []);
-            if (!dupCheck.valid) {
-              throw new Error(`Generated image validation failed: ${dupCheck.error}`);
-            }
+            const otherSceneImages = [...sceneImagePathByNumber.entries()]
+              .filter(([num, p]) => num !== n && knownExistingSceneImages.has(p))
+              .map(([, p]) => p);
+            const dupCheck = MediaValidator.validateNonDuplicate(imagePath, [...referencePaths, ...otherSceneImages]);
+            if (!dupCheck.valid) throw new Error(`Generated image validation failed: ${dupCheck.error}`);
 
-            console.log(chalk.green(`✓ Scene ${i} keyframe image successfully created & validated (${(postImgCheck.sizeBytes / 1024).toFixed(1)} KB)`));
-            sceneSummary.imageValid = true;
-            sceneSummary.imageSizeMb = postImgCheck.sizeBytes / 1024 / 1024;
-
-            this.stateManager.updateScene(i, {
-              status: 'IMAGE_COMPLETED',
-              imagePath,
-            });
+            console.log(chalk.green(`✓ Scene ${n} keyframe image created & validated (${(postImgCheck.sizeBytes / 1024).toFixed(1)} KB)`));
+            summary.imageValid = true;
+            summary.imageSizeMb = postImgCheck.sizeBytes / 1024 / 1024;
+            stateManager.updateScene(n, { status: 'IMAGE_DONE', imagePath: path.relative(projDir, imagePath), imageHash: FlowImageGenerator.getHash(imagePath) });
+            knownExistingSceneImages.add(imagePath);
           }
 
-          // --- STEP B: VIDEO GENERATION & IDEMPOTENCY ---
-          const vidCheck = MediaValidator.validateVideo(videoPath, 10, 2.5);
-          if (vidCheck.valid) {
-            console.log(chalk.green(`✓ Valid video already exists on disk (${vidCheck.durationSeconds?.toFixed(2)}s, ${(vidCheck.sizeBytes / 1024 / 1024).toFixed(2)} MB). Skipping video generation.`));
-            sceneSummary.videoValid = true;
-            sceneSummary.videoSizeMb = vidCheck.sizeBytes / 1024 / 1024;
-            sceneSummary.videoDurationSec = vidCheck.durationSeconds || 10;
-            sceneSummary.status = 'COMPLETED';
-
-            this.stateManager.updateScene(i, {
-              status: 'COMPLETED',
-              videoPath,
-              motionPrompt: scene.videoPrompt,
-              completedAt: new Date().toISOString(),
-            });
+          // --- VIDEO ---
+          // A video generated from the OLD keyframe is stale the moment the
+          // image was regenerated, even if the scene itself wasn't the one
+          // flagged STALE (e.g. it was simply never generated before).
+          const vidCheck = MediaValidator.validateVideo(videoPath, scene.durationSeconds, 2.5);
+          if (!options.force && !sceneIsStale && !imageWasRegenerated && vidCheck.valid) {
+            console.log(chalk.green(`✓ Valid video already exists (${vidCheck.durationSeconds?.toFixed(2)}s). Skipping.`));
+            summary.videoValid = true;
+            summary.videoSizeMb = vidCheck.sizeBytes / 1024 / 1024;
+            summary.videoDurationSec = vidCheck.durationSeconds || scene.durationSeconds;
+            summary.status = 'COMPLETED';
+            stateManager.updateScene(n, { status: 'COMPLETED', videoPath: path.relative(projDir, videoPath), completedAt: new Date().toISOString() });
           } else {
-            console.log(chalk.yellow(`⏳ Video clip missing or invalid. Initiating Google Flow Veo Video Generation...`));
-            this.stateManager.updateScene(i, {
-              status: 'VIDEO_GENERATING',
-              videoPath,
-              motionPrompt: scene.videoPrompt,
-            });
-
-            // Pre-flight billing check
+            stateManager.updateScene(n, { status: 'VIDEO_GENERATING' });
             await FlowImageGenerator.verifyNoBillingModals(page);
 
-            // Generate Video
             const vidResult = await FlowVideoGenerator.generateVideoFromImage(page, {
               imagePath,
-              motionPrompt: scene.videoPrompt,
-              durationSeconds: scene.durationSeconds || 10,
+              motionPrompt: compiled.videoPrompt,
+              durationSeconds: scene.durationSeconds,
               outputPath: videoPath,
               logsDir,
-              timeoutMs: 600000,
+              timeoutMs: DEFAULT_VIDEO_TIMEOUT_MS,
               debug: this.debug,
-              flowWorkspaceUrl: runState.flowWorkspaceUrl,
+              flowWorkspaceUrl: state.flowWorkspaceUrl,
             });
 
-            if (vidResult.flowWorkspaceUrl && vidResult.flowWorkspaceUrl !== runState.flowWorkspaceUrl) {
-              runState = this.stateManager.updateState({ flowWorkspaceUrl: vidResult.flowWorkspaceUrl });
+            if (vidResult.flowWorkspaceUrl && vidResult.flowWorkspaceUrl !== state.flowWorkspaceUrl) {
+              state = stateManager.setFlowWorkspaceUrl(vidResult.flowWorkspaceUrl);
             }
 
-            // Validate generated video
-            const postVidCheck = MediaValidator.validateVideo(videoPath, 10, 2.5);
-            if (!postVidCheck.valid) {
-              throw new Error(`Generated video validation failed: ${postVidCheck.error}`);
-            }
+            const postVidCheck = MediaValidator.validateVideo(videoPath, scene.durationSeconds, 2.5);
+            if (!postVidCheck.valid) throw new Error(`Generated video validation failed: ${postVidCheck.error}`);
 
-            console.log(chalk.bold.green(`✓ Scene ${i} 10-second video successfully created & validated!`));
-            console.log(chalk.gray(`Duration: ${postVidCheck.durationSeconds?.toFixed(2)}s | Codec: ${postVidCheck.codec} | Size: ${(postVidCheck.sizeBytes / 1024 / 1024).toFixed(2)} MB`));
-
-            sceneSummary.videoValid = true;
-            sceneSummary.videoSizeMb = postVidCheck.sizeBytes / 1024 / 1024;
-            sceneSummary.videoDurationSec = postVidCheck.durationSeconds || 10;
-            sceneSummary.status = 'COMPLETED';
-
-            this.stateManager.updateScene(i, {
-              status: 'COMPLETED',
-              videoPath,
-              completedAt: new Date().toISOString(),
-            });
+            console.log(chalk.bold.green(`✓ Scene ${n} video created & validated (${postVidCheck.durationSeconds?.toFixed(2)}s)`));
+            summary.videoValid = true;
+            summary.videoSizeMb = postVidCheck.sizeBytes / 1024 / 1024;
+            summary.videoDurationSec = postVidCheck.durationSeconds || scene.durationSeconds;
+            summary.status = 'COMPLETED';
+            stateManager.updateScene(n, { status: 'COMPLETED', videoPath: path.relative(projDir, videoPath), completedAt: new Date().toISOString() });
           }
 
-          summaries.push(sceneSummary);
-          console.log(chalk.bold.green(`\n✅ Scene ${i} COMPLETED successfully!\n`));
-
-          // Reset or prepare Flow studio view between scenes if continuing
-          if (i < scenesToRun && page) {
-            console.log(chalk.cyan(`⏳ Preparing Google Flow studio workspace for Scene ${i + 1}...`));
-            await page.keyboard.press('Escape').catch(() => {});
-            await page.waitForTimeout(1000);
-            await FlowImageGenerator.enterCreationWorkspace(page);
-          }
+          summaries.push(summary);
+          console.log(chalk.bold.green(`\n✅ Scene ${n} COMPLETED\n`));
         } catch (sceneErr: any) {
-          console.error(chalk.bold.red(`\n❌ Error during Scene ${i} execution: ${sceneErr.message}`));
-          sceneSummary.status = 'FAILED';
-          summaries.push(sceneSummary);
-
-          this.stateManager.updateScene(i, {
-            status: 'FAILED',
-            error: sceneErr.message,
-          });
-
-          if (page) {
-            await this.browserManager.captureErrorScreenshot(page, logsDir, `pipeline-scene-${i}-failure`);
-          }
+          console.error(chalk.bold.red(`\n❌ Scene ${n} failed: ${sceneErr.message}`));
+          summary.status = 'FAILED';
+          summaries.push(summary);
+          stateManager.updateScene(n, { status: 'FAILED', error: sceneErr.message });
+          if (page) await this.browserManager.captureErrorScreenshot(page, logsDir, `scene-${n}-failure`);
           hasFailure = true;
-          failureError = `Scene ${i} failed: ${sceneErr.message}`;
-          break; // Strict STOP condition: Do NOT run subsequent scenes if current scene fails
+          failureError = `Scene ${n} failed: ${sceneErr.message}`;
+          break; // Sequential — do not run subsequent scenes past a failure.
         }
-      }
 
-      const finalState = this.stateManager.load();
-      if (hasFailure) {
-        finalState.status = 'FAILED';
-        finalState.error = failureError;
-        this.stateManager.save(finalState);
-      } else {
-        finalState.status = 'COMPLETED';
-        this.stateManager.save(finalState);
+        // Deliberately OUTSIDE the try/catch above: this used to sit inside
+        // it, so a nav hiccup preparing for scene N+1 would land in the catch
+        // block and overwrite scene N's just-recorded COMPLETED status with
+        // FAILED (and push a second, mutated copy of its summary).
+        if (idx < targetSceneNumbers.length - 1 && page) {
+          await resetWorkspaceForNext(page, state.flowWorkspaceUrl, `Scene ${n}`);
+        }
       }
 
       return {
         success: !hasFailure,
-        projectId,
+        projectId: this.projectId,
+        scenesRequested: targetSceneNumbers,
         scenesCompleted: summaries.filter((s) => s.status === 'COMPLETED').length,
-        scenesRequested: scenesToRun,
         summaries,
-        state: finalState,
         error: hasFailure ? failureError : undefined,
       };
     } finally {
-      if (page) {
+      if (ownsBrowser) {
         await this.browserManager.close();
         console.log(chalk.gray('🔒 Persistent browser session closed.'));
       }

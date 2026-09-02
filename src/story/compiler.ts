@@ -1,0 +1,307 @@
+import { GHIBLI_STYLE_PROMPT_PREFIX } from '../core/config.js';
+import { Scene, Story } from '../core/types.js';
+import { CharacterRegistry } from './characters.js';
+import { LocationRegistry } from './locations.js';
+import { computeCharacterHash, computeLocationHash, computeSceneHash, diffStory, findScenesAffectedByReferences } from '../pipeline/dependency.js';
+import { ProjectState } from '../pipeline/project-state.js';
+
+export interface CompiledScene {
+  sceneNumber: number;
+  imagePrompt: string;
+  videoPrompt: string;
+  requiredCharacterIds: string[];
+  requiredLocationId: string;
+}
+
+export interface LintResult {
+  errors: string[];
+  warnings: string[];
+}
+
+export interface StateTransitionPlan {
+  characters: { id: string; hash: string; nextStatus: 'PENDING' | 'STALE' | undefined }[];
+  locations: { id: string; hash: string; nextStatus: 'PENDING' | 'STALE' | undefined }[];
+  scenes: { sceneNumber: number; hash: string; nextStatus: 'PLANNED' | 'STALE' | undefined }[];
+  scenesAffectedByReferenceChange: number[];
+}
+
+export interface CompileResult {
+  lint: LintResult;
+  compiledScenes: CompiledScene[];
+  statePlan: StateTransitionPlan;
+}
+
+export class StoryCompiler {
+  // ---------------------------------------------------------------------
+  // Master reference prompts (character/location identity)
+  // ---------------------------------------------------------------------
+
+  public static buildCharacterMasterPrompt(story: Story, characterId: string): string {
+    const registry = new CharacterRegistry(story.characters);
+    return CharacterRegistry.buildMasterReferencePrompt(registry.get(characterId));
+  }
+
+  public static buildLocationMasterPrompt(story: Story, locationId: string): string {
+    const registry = new LocationRegistry(story.locations);
+    return LocationRegistry.buildMasterReferencePrompt(registry.get(locationId));
+  }
+
+  // ---------------------------------------------------------------------
+  // Structural lints — narrative coherence itself is the story author's
+  // (Claude's) responsibility; these only check machine-verifiable
+  // structure: referential integrity, scene ordering, and "no two adjacent
+  // scenes are visually identical" (item 6/11 of the architecture plan).
+  // ---------------------------------------------------------------------
+
+  public static lint(story: Story): LintResult {
+    const errors: string[] = [];
+    const warnings: string[] = [];
+
+    const charIds = new Set(story.characters.map((c) => c.id));
+    const locIds = new Set(story.locations.map((l) => l.id));
+    const sortedScenes = [...story.scenes].sort((a, b) => a.sceneNumber - b.sceneNumber);
+
+    for (const scene of sortedScenes) {
+      if (!locIds.has(scene.locationId)) {
+        errors.push(`Scene ${scene.sceneNumber} references unknown locationId "${scene.locationId}".`);
+      }
+      for (const cid of scene.characterIds) {
+        if (!charIds.has(cid)) {
+          errors.push(`Scene ${scene.sceneNumber} references unknown characterId "${cid}".`);
+        }
+      }
+      if (scene.dialogue && !charIds.has(scene.dialogue.characterId)) {
+        errors.push(`Scene ${scene.sceneNumber} dialogue references unknown characterId "${scene.dialogue.characterId}".`);
+      }
+    }
+
+    errors.push(...this.lintDuplicateAdjacentScenes(sortedScenes));
+
+    sortedScenes.forEach((s, idx) => {
+      if (idx > 0 && !s.transition.previousSceneEnding) {
+        warnings.push(
+          `Scene ${s.sceneNumber} has no transition.previousSceneEnding — link it to Scene ${sortedScenes[idx - 1].sceneNumber}'s currentSceneEnding so it doesn't read as a disconnected shot.`
+        );
+      }
+      if (idx < sortedScenes.length - 1 && !s.transition.nextSceneTransition) {
+        warnings.push(
+          `Scene ${s.sceneNumber} has no transition.nextSceneTransition — consider setting up Scene ${sortedScenes[idx + 1].sceneNumber}.`
+        );
+      }
+    });
+
+    return { errors, warnings };
+  }
+
+  /**
+   * Blocks (as a lint error, not an auto-fix) any pair of adjacent scenes
+   * that share identical location + shot type + camera movement/angle +
+   * character set — the "Scene 8 = Scene 7 with almost no difference" case
+   * from the architecture spec. Forces a deliberate authoring fix rather
+   * than a random shot swap.
+   */
+  private static lintDuplicateAdjacentScenes(sortedScenes: Scene[]): string[] {
+    const errors: string[] = [];
+    for (let i = 1; i < sortedScenes.length; i++) {
+      const prev = sortedScenes[i - 1];
+      const cur = sortedScenes[i];
+      const sameLocation = prev.locationId === cur.locationId;
+      const sameShot = prev.camera.shotType === cur.camera.shotType;
+      const sameMovement = prev.camera.movement === cur.camera.movement;
+      const sameAngle = prev.camera.angle === cur.camera.angle;
+      const sameChars = JSON.stringify([...prev.characterIds].sort()) === JSON.stringify([...cur.characterIds].sort());
+      if (sameLocation && sameShot && sameMovement && sameAngle && sameChars) {
+        errors.push(
+          `Scene ${cur.sceneNumber} is visually identical to Scene ${prev.sceneNumber} (same location, shot type, camera movement/angle, and characters). Vary the framing, angle, or action, or merge them into one scene.`
+        );
+      }
+    }
+    return errors;
+  }
+
+  // ---------------------------------------------------------------------
+  // Prompt compilation
+  // ---------------------------------------------------------------------
+
+  public static compileImagePrompt(scene: Scene, story: Story, charRegistry: CharacterRegistry, locRegistry: LocationRegistry): string {
+    const parts: string[] = [];
+    parts.push(GHIBLI_STYLE_PROMPT_PREFIX);
+
+    const location = locRegistry.get(scene.locationId);
+    const activeChars = scene.characterIds.map((id) => charRegistry.get(id));
+
+    parts.push(
+      `SCENE ${scene.sceneNumber} (${scene.phase}):\n` +
+        `Framing: ${scene.camera.shotType} (${scene.camera.position || 'Eye-level cinematic perspective'}).\n` +
+        `Action: ${scene.visualDescription}`
+    );
+
+    if (activeChars.length > 0) {
+      const charLocks = activeChars.map((char) => {
+        const accessoriesStr = char.appearance.accessories.length > 0 ? `, wearing ${char.appearance.accessories.join(', ')}` : '';
+        return [
+          `[CHARACTER LOCK: ${char.name.toUpperCase()} (${char.role.toUpperCase()})]`,
+          `Preserve exact character identity: ${char.appearance.age} ${char.appearance.gender}, ${char.appearance.face}, ${char.appearance.hair}, ${char.appearance.skinTone}.`,
+          `Exact clothing: ${char.appearance.clothing}${accessoriesStr}.`,
+          `Visual signature: ${char.visualSignature}.`,
+          `STRICT CHARACTER LOCK: Maintain exact facial structure, hairstyle, eye shape, and clothing colors. Do NOT redesign, age, de-age, recolor clothing, or alter body proportions.`,
+        ].join('\n');
+      });
+      parts.push(charLocks.join('\n\n'));
+    } else {
+      parts.push(`[NO CHARACTERS IN FRAME]: Pure environmental and architectural composition.`);
+    }
+
+    parts.push(
+      [
+        `[LOCATION LOCK: ${location.name.toUpperCase()}]`,
+        `Environment: ${location.environment}.`,
+        `Architecture: ${location.architecture}.`,
+        `Atmosphere: ${scene.continuity.timeOfDay}, ${location.weather}, ${location.lighting}.`,
+        `Color Palette: ${location.colorPalette}.`,
+        `Visual signature: ${location.visualSignature}.`,
+        `STRICT LOCATION LOCK: Preserve exact architecture, structural landmarks, roof shapes, and environmental layout. The setting must remain instantly recognizable as the same continuous setting.`,
+      ].join('\n')
+    );
+
+    if (scene.composition && (scene.composition.foreground || scene.composition.midground || scene.composition.background)) {
+      const lines = [`[SPATIAL COMPOSITION]`];
+      if (scene.composition.foreground) lines.push(`- Foreground: ${scene.composition.foreground}`);
+      if (scene.composition.midground) lines.push(`- Midground: ${scene.composition.midground}`);
+      if (scene.composition.background) lines.push(`- Background: ${scene.composition.background}`);
+      parts.push(lines.join('\n'));
+    }
+
+    // Continuity chain: only the backward-looking + "what this exact frame
+    // shows" fields belong in the STATIC image prompt. Forward motion
+    // (currentSceneEnding / nextSceneTransition) is video-only — see
+    // compileVideoPrompt — so the keyframe prompt never uses video-centric
+    // language (architecture item 11).
+    parts.push(
+      [
+        `[SCENE CONTINUITY CHAIN]`,
+        scene.transition.previousSceneEnding
+          ? `- This shot continues directly from the previous scene, which ended on: ${scene.transition.previousSceneEnding}`
+          : `- This is the opening shot of the film; there is no previous scene to continue from.`,
+        `- This exact keyframe must depict: ${scene.transition.currentSceneOpening}`,
+      ].join('\n')
+    );
+
+    const negatives = [
+      'Zero character morphing, zero clothing recoloring or outfit redesign, zero facial alteration, zero architectural distortion.',
+      'Do NOT redesign or replace established characters or locations.',
+      ...scene.negativeConstraints,
+    ];
+    parts.push([`[NEGATIVE CONTINUITY CONSTRAINTS]`, ...negatives.map((n) => `- ${n}`)].join('\n'));
+
+    // Standing safeguard against compositing glitches (e.g. a character
+    // rendered clipping through or merging with a window/doorway/railing) —
+    // media validation can only check file mechanics, not composition, so
+    // this prompt-level instruction is the only lever against that defect
+    // class. Applied to every scene with a character, not just ones where a
+    // scene-specific `composition` block was authored.
+    if (activeChars.length > 0) {
+      parts.push(
+        [
+          `[COMPOSITION INTEGRITY]`,
+          `- Every character must be rendered as a single, complete, anatomically correct figure: correct limb count, no duplicated or fused body parts, no distorted proportions.`,
+          `- Characters must remain clearly and fully separated from architectural or environmental elements — no overlapping, merging, or clipping through windows, glass panes, door frames, railings, walls, or furniture.`,
+          `- If a character is positioned near a window, doorway, or railing, they must stand naturally in front of or beside it with a visible gap or clear boundary — never blended into or bisected by it.`,
+          `- Any cropping of a character must be an intentional consequence of the stated shot type (e.g. a close-up), never an unintended truncation or a body part missing from the frame.`,
+        ].join('\n')
+      );
+    }
+
+    return parts.join('\n\n');
+  }
+
+  public static compileVideoPrompt(scene: Scene): string {
+    const parts: string[] = [];
+    parts.push(`Animate the provided keyframe in authentic hand-drawn animation cadence.`);
+
+    if (scene.isAerial) {
+      parts.push(
+        `CAMERA MOTION: Slow, smooth sweeping aerial drone glide (${scene.camera.movement}), steady cinematic trajectory over the landscape.`
+      );
+    } else {
+      parts.push(`CAMERA MOTION: ${scene.camera.movement}, subtle and gentle cinematic push/pan, steady frame balance.`);
+    }
+
+    parts.push(
+      [
+        `PRIMARY MOTION (in sequence):`,
+        `1. Opens on: ${scene.transition.currentSceneOpening}`,
+        `2. Then: ${scene.transition.currentSceneAction}`,
+        `3. Concludes on: ${scene.transition.currentSceneEnding}`,
+      ].join('\n')
+    );
+
+    parts.push(`SUPPORTING MOTION DETAIL:\n${scene.motionPrompt}`);
+
+    if (scene.asmr && scene.asmr.length > 0) {
+      const hints = scene.asmr.map((c) => c.replace(/_/g, ' ')).join(', ');
+      parts.push(`ENVIRONMENTAL DETAILS: Gentle organic movement reflecting ${hints}.`);
+    }
+
+    if (scene.transition.nextSceneTransition) {
+      parts.push(`SETUP FOR NEXT SHOT (subtle, do not overplay): ${scene.transition.nextSceneTransition}`);
+    }
+
+    parts.push(`PACING: Relaxed, meditative ${scene.durationSeconds}-second scene pacing. Calming aesthetic, natural physics.`);
+
+    return parts.join('\n\n');
+  }
+
+  // ---------------------------------------------------------------------
+  // Orchestration — pure function, no filesystem/browser side effects, so
+  // it is fully unit-testable. Callers (the `compile` CLI command) decide
+  // how to persist compiledScenes/statePlan.
+  // ---------------------------------------------------------------------
+
+  public static compile(story: Story, state: ProjectState): CompileResult {
+    const lint = this.lint(story);
+
+    const charRegistry = new CharacterRegistry(story.characters);
+    const locRegistry = new LocationRegistry(story.locations);
+
+    const compiledScenes: CompiledScene[] = story.scenes.map((scene) => ({
+      sceneNumber: scene.sceneNumber,
+      imagePrompt: this.compileImagePrompt(scene, story, charRegistry, locRegistry),
+      videoPrompt: this.compileVideoPrompt(scene),
+      requiredCharacterIds: scene.characterIds,
+      requiredLocationId: scene.locationId,
+    }));
+
+    const diff = diffStory(story, state);
+
+    const characters = diff.characters.map((c) => {
+      const existing = state.characters[c.id];
+      const nextStatus = c.isNew ? ('PENDING' as const) : c.changed ? (existing?.referenceImagePath ? ('STALE' as const) : ('PENDING' as const)) : undefined;
+      return { id: c.id, hash: c.hash, nextStatus };
+    });
+
+    const locations = diff.locations.map((l) => {
+      const existing = state.locations[l.id];
+      const nextStatus = l.isNew ? ('PENDING' as const) : l.changed ? (existing?.referenceImagePath ? ('STALE' as const) : ('PENDING' as const)) : undefined;
+      return { id: l.id, hash: l.hash, nextStatus };
+    });
+
+    const scenes = diff.scenes.map((s) => {
+      const existing = state.scenes[String(s.sceneNumber)];
+      const nextStatus = s.isNew ? ('PLANNED' as const) : s.changed ? (existing?.imagePath ? ('STALE' as const) : ('PLANNED' as const)) : undefined;
+      return { sceneNumber: s.sceneNumber, hash: s.hash, nextStatus };
+    });
+
+    const changedOrNewCharIds = new Set(diff.characters.filter((c) => c.isNew || c.changed).map((c) => c.id));
+    const changedOrNewLocIds = new Set(diff.locations.filter((l) => l.isNew || l.changed).map((l) => l.id));
+    const scenesAffectedByReferenceChange = findScenesAffectedByReferences(story, changedOrNewCharIds, changedOrNewLocIds);
+
+    return {
+      lint,
+      compiledScenes,
+      statePlan: { characters, locations, scenes, scenesAffectedByReferenceChange },
+    };
+  }
+}
+
+export { computeCharacterHash, computeLocationHash, computeSceneHash };

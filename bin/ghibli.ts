@@ -1,49 +1,159 @@
 #!/usr/bin/env node
 import { Command } from 'commander';
-import { createProjectCommand } from '../src/cli/commands/create.js';
+import { initCommand } from '../src/cli/commands/init.js';
+import { validateCommand } from '../src/cli/commands/validate.js';
+import { compileCommand } from '../src/cli/commands/compile.js';
+import { referencesCommand } from '../src/cli/commands/references.js';
+import { scenesCommand } from '../src/cli/commands/scenes.js';
+import { runCommand } from '../src/cli/commands/run.js';
+import { statusCommand } from '../src/cli/commands/status.js';
+import { characterSyncCommand } from '../src/cli/commands/character.js';
+import { locationSyncCommand } from '../src/cli/commands/location.js';
 import { testFlowCommand } from '../src/cli/commands/test-flow.js';
 import { testVideoCommand } from '../src/cli/commands/test-video.js';
-import { testPipelineCommand } from '../src/cli/commands/test-pipeline.js';
-import { generateReferencesCommand } from '../src/cli/commands/generate-references.js';
 
 const program = new Command();
 
 program
   .name('ghibli')
-  .description('Local, developer-friendly Ghibli-style AI video production automation system')
-  .version('0.1.0');
+  .description('Local, developer-friendly persistent AI video production automation system')
+  .version('0.2.0');
 
 program
-  .command('create')
-  .description('Create a new Ghibli video project from a story idea')
-  .argument('<prompt>', 'Story theme or prompt description')
-  .option('-i, --id <id>', 'Custom project ID')
-  .action(async (prompt: string, options: { id?: string }) => {
+  .command('init')
+  .description('Scaffold a new persistent production project (story.json is then authored directly)')
+  .argument('<project-id>', 'Project identifier (directory name under projects/)')
+  .option('-t, --theme <theme>', 'Optional theme brief, printed for reference')
+  .action(async (projectId: string, options: { theme?: string }) => {
     try {
-      await createProjectCommand(prompt, options);
+      await initCommand(projectId, options);
     } catch (err: any) {
-      console.error('Execution error:', err.message || err);
+      console.error('Init error:', err.message || err);
       process.exit(1);
     }
   });
 
 program
-  .command('generate-references')
-  .description('Generate master reference sheets for characters and locations')
-  .option('-p, --project <projectId>', 'Project ID (default: test-pipeline-3-scenes)')
-  .option('-d, --debug', 'Keep browser open on failure for manual inspection')
-  .action(async (options: { project?: string; debug?: boolean }) => {
+  .command('validate')
+  .description('Schema + structural lint check of story.json (no browser)')
+  .argument('<project-id>', 'Project identifier')
+  .action(async (projectId: string) => {
     try {
-      await generateReferencesCommand(options);
+      await validateCommand(projectId);
     } catch (err: any) {
-      console.error('Reference generation error:', err.message || err);
+      console.error('Validate error:', err.message || err);
+      process.exit(1);
+    }
+  });
+
+program
+  .command('compile')
+  .description('Recompute hashes, mark stale items, write per-scene prompt files (no browser)')
+  .argument('<project-id>', 'Project identifier')
+  .action(async (projectId: string) => {
+    try {
+      await compileCommand(projectId);
+    } catch (err: any) {
+      console.error('Compile error:', err.message || err);
+      process.exit(1);
+    }
+  });
+
+program
+  .command('references')
+  .description('Generate/validate master character & location reference images')
+  .requiredOption('-p, --project <projectId>', 'Project ID')
+  .option('--only <ids>', 'Comma-separated character/location IDs to restrict to')
+  .option('-f, --force', 'Regenerate even if the current reference is valid and up to date')
+  .option('-d, --debug', 'Keep browser open on failure for manual inspection')
+  .action(async (options) => {
+    try {
+      await referencesCommand(options);
+    } catch (err: any) {
+      console.error('References error:', err.message || err);
+      process.exit(1);
+    }
+  });
+
+program
+  .command('scenes')
+  .description('Generate scene keyframe images + image-to-video clips (requires references to be GENERATED first)')
+  .requiredOption('-p, --project <projectId>', 'Project ID')
+  .option('--only <sceneNumbers>', 'Comma-separated scene numbers to restrict to')
+  .option('--from <sceneNumber>', 'Run every scene numbered >= this')
+  .option('-f, --force', 'Regenerate even if valid media already exists')
+  .option('-d, --debug', 'Keep browser open on failure for manual inspection')
+  .action(async (options) => {
+    try {
+      await scenesCommand(options);
+    } catch (err: any) {
+      console.error('Scenes error:', err.message || err);
+      process.exit(1);
+    }
+  });
+
+program
+  .command('run')
+  .description('Orchestrator: compile -> references -> scenes, one browser session, idempotent/resumable')
+  .requiredOption('-p, --project <projectId>', 'Project ID')
+  .option('-d, --debug', 'Keep browser open on failure for manual inspection')
+  .action(async (options) => {
+    try {
+      await runCommand(options);
+    } catch (err: any) {
+      console.error('Run error:', err.message || err);
+      process.exit(1);
+    }
+  });
+
+program
+  .command('status')
+  .description('Print pipeline-state.json as a status table (no browser)')
+  .argument('<project-id>', 'Project identifier')
+  .action(async (projectId: string) => {
+    try {
+      await statusCommand(projectId);
+    } catch (err: any) {
+      console.error('Status error:', err.message || err);
+      process.exit(1);
+    }
+  });
+
+program
+  .command('character')
+  .description('Sync one character after editing story.json: recompile + regenerate just its reference')
+  .argument('<character-id>', 'Character ID as it appears in story.json')
+  .requiredOption('-p, --project <projectId>', 'Project ID')
+  .option('-f, --force', 'Regenerate even if the definition hash has not changed')
+  .option('-d, --debug', 'Keep browser open on failure for manual inspection')
+  .action(async (characterId: string, options) => {
+    try {
+      await characterSyncCommand(characterId, options);
+    } catch (err: any) {
+      console.error('Character error:', err.message || err);
+      process.exit(1);
+    }
+  });
+
+program
+  .command('location')
+  .description('Sync one location after editing story.json: recompile + regenerate just its reference')
+  .argument('<location-id>', 'Location ID as it appears in story.json')
+  .requiredOption('-p, --project <projectId>', 'Project ID')
+  .option('-f, --force', 'Regenerate even if the definition hash has not changed')
+  .option('-d, --debug', 'Keep browser open on failure for manual inspection')
+  .action(async (locationId: string, options) => {
+    try {
+      await locationSyncCommand(locationId, options);
+    } catch (err: any) {
+      console.error('Location error:', err.message || err);
       process.exit(1);
     }
   });
 
 program
   .command('test-flow')
-  .description('Run Phase 4A single-image POC with Google Flow')
+  .description('Single-image proof-of-concept smoke test with Google Flow (independent of any project)')
   .argument('[prompt]', 'Optional test prompt override')
   .option('-d, --debug', 'Keep browser open on failure for manual inspection')
   .action(async (prompt?: string, options?: { debug?: boolean }) => {
@@ -57,7 +167,7 @@ program
 
 program
   .command('test-video')
-  .description('Run Phase 4B single-scene image-to-video (Veo) POC with Google Flow')
+  .description('Single-scene image-to-video (Veo) proof-of-concept smoke test (independent of any project)')
   .option('-p, --prompt <prompt>', 'Custom motion prompt')
   .option('-i, --image <imagePath>', 'Custom source keyframe image path')
   .option('-d, --debug', 'Keep browser open on failure for manual inspection')
@@ -66,21 +176,6 @@ program
       await testVideoCommand(options);
     } catch (err: any) {
       console.error('Video POC error:', err.message || err);
-      process.exit(1);
-    }
-  });
-
-program
-  .command('test-pipeline')
-  .description('Run Phase 4C/4D/4E multi-scene integration test with Google Flow')
-  .option('-s, --scenes <count>', 'Number of scenes to execute (default: 2)', '2')
-  .option('-p, --project <projectId>', 'Project ID (default: test-pipeline-2-scenes)')
-  .option('-d, --debug', 'Keep browser open on failure for manual inspection')
-  .action(async (options: { scenes?: string; project?: string; debug?: boolean }) => {
-    try {
-      await testPipelineCommand(options);
-    } catch (err: any) {
-      console.error('Pipeline test error:', err.message || err);
       process.exit(1);
     }
   });

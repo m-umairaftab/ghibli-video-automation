@@ -1,0 +1,74 @@
+import chalk from 'chalk';
+import { ProjectStore } from '../storage/project-store.js';
+import { ProjectStateManager } from '../pipeline/project-state.js';
+import { StoryCompiler, CompileResult } from '../story/compiler.js';
+import { applyCompileResult } from '../pipeline/apply-compile.js';
+import { MasterReferenceGenerator } from '../pipeline/master-reference-generator.js';
+import { Story } from '../core/types.js';
+
+/**
+ * Shared "compile story.json, print+exit(1) on lint errors, else apply the
+ * result" sequence used by every CLI command that needs an up-to-date
+ * compiled state before doing anything else (`compile`, `run`, `character`,
+ * `location`). Previously hand-copied four times with already-diverging
+ * error-message wording. `ScenePipelineRunner.run()` has its own equivalent
+ * check but deliberately throws instead of exiting (it's a library method
+ * used by tests too, not a CLI entry point), so it doesn't use this helper.
+ */
+export function compileOrExit(store: ProjectStore, stateManager: ProjectStateManager, story: Story, projectId: string): CompileResult {
+  const state = stateManager.initOrLoad(projectId);
+  const result = StoryCompiler.compile(story, state);
+
+  if (result.lint.errors.length > 0) {
+    console.error(chalk.bold.red(`\n❌ story.json has lint errors — run \`pnpm ghibli validate ${projectId}\` for details:`));
+    result.lint.errors.forEach((e) => console.error(chalk.red(`   - ${e}`)));
+    process.exit(1);
+  }
+
+  applyCompileResult(store, stateManager, story, result);
+  return result;
+}
+
+export type EntityKind = 'character' | 'location';
+
+export interface EntitySyncOptions {
+  project: string;
+  force?: boolean;
+  debug?: boolean;
+}
+
+/**
+ * Shared implementation behind both `character <id>` and `location <id>`:
+ * after editing story.json to add/change one entity, recompile and
+ * regenerate just that entity's reference. characterSyncCommand/
+ * locationSyncCommand are thin one-line wrappers around this.
+ */
+export async function entitySyncCommand(kind: EntityKind, id: string, options: EntitySyncOptions): Promise<void> {
+  const label = kind === 'character' ? 'Character' : 'Location';
+  const store = new ProjectStore();
+  const story = store.getStory(options.project);
+  const exists = kind === 'character' ? story.characters.some((c) => c.id === id) : story.locations.some((l) => l.id === id);
+  if (!exists) {
+    console.error(chalk.bold.red(`\n❌ ${label} "${id}" not found in story.json for "${options.project}".`));
+    process.exit(1);
+  }
+
+  const projDir = store.getProjectDir(options.project);
+  const stateManager = new ProjectStateManager(projDir);
+  const compileResult = compileOrExit(store, stateManager, story, options.project);
+
+  const generator = new MasterReferenceGenerator({ projectId: options.project, debug: options.debug });
+  const result = await generator.generate({ only: [id], force: options.force });
+
+  if (!result.success) {
+    console.error(chalk.bold.red(`\n❌ Failed to sync ${kind} "${id}": ${result.error}`));
+    process.exit(1);
+  }
+
+  const affected = compileResult.statePlan.scenesAffectedByReferenceChange;
+  console.log(chalk.bold.green(`\n✅ ${label} "${id}" reference is up to date.`));
+  if (affected.length > 0) {
+    console.log(chalk.yellow(`   Scenes depending on it: ${affected.join(', ')} — run \`pnpm ghibli scenes --project ${options.project} --only ${affected.join(',')}\` to regenerate them.`));
+  }
+  console.log();
+}

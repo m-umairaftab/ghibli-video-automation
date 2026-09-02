@@ -1,7 +1,24 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { ProjectState, ProjectStateSchema, Scene, Story, StorySchema } from '../core/types.js';
+import { Story, StorySchema } from '../core/types.js';
 
+/**
+ * Persistent production project layout:
+ *
+ *   projects/<id>/story.json          authored creative content (hand/Claude-written)
+ *   projects/<id>/pipeline-state.json unified runtime state (see pipeline/project-state.ts)
+ *   projects/<id>/characters/         char_<id>.png + char_<id>.prompt.txt
+ *   projects/<id>/locations/          loc_<id>.png + loc_<id>.prompt.txt
+ *   projects/<id>/scenes/scene-NN/    prompt.txt, video-prompt.txt, image.png, video.mp4
+ *   projects/<id>/logs/               error screenshots
+ *   projects/<id>/audio/              reserved for a future phase, untouched
+ *   projects/<id>/final/              reserved for a future phase, untouched
+ *
+ * There is deliberately no separate project.json/characters.json/locations.json:
+ * character and location definitions live inside story.json itself, and the
+ * old project.json + pipeline-state.json pair (which could desync) is now one
+ * file.
+ */
 export class ProjectStore {
   private baseDir: string;
 
@@ -13,125 +30,81 @@ export class ProjectStore {
     return path.join(this.baseDir, projectId);
   }
 
+  public charactersDir(projectId: string): string {
+    return path.join(this.getProjectDir(projectId), 'characters');
+  }
+
+  public locationsDir(projectId: string): string {
+    return path.join(this.getProjectDir(projectId), 'locations');
+  }
+
+  public scenesDir(projectId: string): string {
+    return path.join(this.getProjectDir(projectId), 'scenes');
+  }
+
+  public sceneDir(projectId: string, sceneNumber: number): string {
+    return path.join(this.scenesDir(projectId), `scene-${String(sceneNumber).padStart(2, '0')}`);
+  }
+
+  public logsDir(projectId: string): string {
+    return path.join(this.getProjectDir(projectId), 'logs');
+  }
+
+  public characterImagePath(projectId: string, characterId: string): string {
+    return path.join(this.charactersDir(projectId), `${characterId}.png`);
+  }
+
+  public locationImagePath(projectId: string, locationId: string): string {
+    return path.join(this.locationsDir(projectId), `${locationId}.png`);
+  }
+
+  public storyPath(projectId: string): string {
+    return path.join(this.getProjectDir(projectId), 'story.json');
+  }
+
   /**
-   * Initializes project folder structure and saves story, characters, locations, and scene prompts.
+   * Creates the empty directory scaffold for a new production project.
+   * Does NOT write story.json — that is authored directly afterward.
    */
-  public saveProjectStory(story: Story): string {
-    const validatedStory = StorySchema.parse(story);
-    const projDir = this.getProjectDir(validatedStory.id);
-
-    // Create folder structure
-    const charactersDir = path.join(projDir, 'characters');
-    const locationsDir = path.join(projDir, 'locations');
-    const scenesBaseDir = path.join(projDir, 'scenes');
-    const audioDir = path.join(projDir, 'audio');
-    const logsDir = path.join(projDir, 'logs');
-    const finalDir = path.join(projDir, 'final');
-
-    [projDir, charactersDir, locationsDir, scenesBaseDir, audioDir, logsDir, finalDir].forEach((dir) => {
-      if (!fs.existsSync(dir)) {
-        fs.mkdirSync(dir, { recursive: true });
-      }
-    });
-
-    // 1. Save master story.json
-    fs.writeFileSync(
-      path.join(projDir, 'story.json'),
-      JSON.stringify(validatedStory, null, 2),
-      'utf-8'
-    );
-
-    // 2. Save master characters.json
-    fs.writeFileSync(
-      path.join(charactersDir, 'characters.json'),
-      JSON.stringify(validatedStory.characters, null, 2),
-      'utf-8'
-    );
-
-    // 3. Save master locations.json
-    fs.writeFileSync(
-      path.join(locationsDir, 'locations.json'),
-      JSON.stringify(validatedStory.locations, null, 2),
-      'utf-8'
-    );
-
-    // 4. Save per-scene folder and metadata/prompts
-    validatedStory.scenes.forEach((scene) => {
-      const sceneNumStr = String(scene.sceneNumber).padStart(2, '0');
-      const sceneDir = path.join(scenesBaseDir, `scene-${sceneNumStr}`);
-
-      if (!fs.existsSync(sceneDir)) {
-        fs.mkdirSync(sceneDir, { recursive: true });
-      }
-
-      // metadata.json
-      fs.writeFileSync(
-        path.join(sceneDir, 'metadata.json'),
-        JSON.stringify(scene, null, 2),
-        'utf-8'
-      );
-
-      // prompt.txt (Image keyframe prompt)
-      fs.writeFileSync(
-        path.join(sceneDir, 'prompt.txt'),
-        scene.imagePrompt,
-        'utf-8'
-      );
-
-      // video-prompt.txt (Veo animation prompt)
-      fs.writeFileSync(
-        path.join(sceneDir, 'video-prompt.txt'),
-        scene.videoPrompt,
-        'utf-8'
-      );
-    });
-
-    // 5. Initialize project.json state
-    const projectState: ProjectState = {
-      id: validatedStory.id,
-      title: validatedStory.title,
-      prompt: validatedStory.theme,
-      config: validatedStory.config,
-      status: 'STORY_GENERATED',
-      currentSceneIndex: 0,
-      totalScenes: validatedStory.scenes.length,
-      createdAt: validatedStory.createdAt,
-      updatedAt: new Date().toISOString(),
-    };
-
-    fs.writeFileSync(
-      path.join(projDir, 'project.json'),
-      JSON.stringify(projectState, null, 2),
-      'utf-8'
-    );
-
+  public scaffoldProject(projectId: string): string {
+    const projDir = this.getProjectDir(projectId);
+    const dirs = [
+      projDir,
+      this.charactersDir(projectId),
+      this.locationsDir(projectId),
+      this.scenesDir(projectId),
+      this.logsDir(projectId),
+      path.join(projDir, 'audio'),
+      path.join(projDir, 'final'),
+    ];
+    for (const dir of dirs) {
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    }
     return projDir;
   }
 
-  public getProjectState(projectId: string): ProjectState {
-    const filePath = path.join(this.getProjectDir(projectId), 'project.json');
-    if (!fs.existsSync(filePath)) {
-      throw new Error(`Project "${projectId}" does not exist.`);
-    }
-    const raw = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
-    return ProjectStateSchema.parse(raw);
+  public hasStory(projectId: string): boolean {
+    return fs.existsSync(this.storyPath(projectId));
+  }
+
+  /**
+   * Validates and writes story.json. Safe to call repeatedly as the story is
+   * edited — this never touches pipeline-state.json or any generated asset;
+   * staleness detection happens separately via src/story/compiler.ts.
+   */
+  public saveStory(story: Story): string {
+    const validated = StorySchema.parse(story);
+    this.scaffoldProject(validated.id);
+    fs.writeFileSync(this.storyPath(validated.id), JSON.stringify(validated, null, 2), 'utf-8');
+    return this.getProjectDir(validated.id);
   }
 
   public getStory(projectId: string): Story {
-    const filePath = path.join(this.getProjectDir(projectId), 'story.json');
+    const filePath = this.storyPath(projectId);
     if (!fs.existsSync(filePath)) {
-      throw new Error(`Story file for project "${projectId}" does not exist.`);
+      throw new Error(`story.json for project "${projectId}" does not exist at: ${filePath}`);
     }
     const raw = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
     return StorySchema.parse(raw);
-  }
-
-  public getScene(projectId: string, sceneNumber: number): Scene {
-    const sceneNumStr = String(sceneNumber).padStart(2, '0');
-    const filePath = path.join(this.getProjectDir(projectId), 'scenes', `scene-${sceneNumStr}`, 'metadata.json');
-    if (!fs.existsSync(filePath)) {
-      throw new Error(`Scene ${sceneNumber} for project "${projectId}" does not exist.`);
-    }
-    return JSON.parse(fs.readFileSync(filePath, 'utf-8'));
   }
 }
