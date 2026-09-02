@@ -111,6 +111,92 @@ export const SceneSchema = z.object({
 });
 export type Scene = z.infer<typeof SceneSchema>;
 
+/**
+ * Final-video composition settings. Consumed only by `pnpm ghibli compose`,
+ * which is 100% local FFmpeg — no browser, no Flow, no generation credits. Every
+ * field has a default, and the whole block defaults to `{}`, so an older
+ * story.json with no `compose` key still validates and composes with sensible
+ * values. None of this feeds `hashObject` / scene hashing, so changing it never
+ * marks a generated scene or reference STALE — only the final film is rebuilt
+ * (tracked separately via pipeline-state.json `final.compositionHash`).
+ */
+export const ComposeConfigSchema = z.object({
+    /**
+     * How one scene hands off to the next.
+     * - `crossfade`: overlapping dissolve (default; suits the meditative pacing)
+     * - `dip-to-black`: brief dip through black between scenes
+     * - `cut`: hard cut, no overlap
+     */
+    transition: z.enum(['crossfade', 'dip-to-black', 'cut']).default('crossfade'),
+    /** Overlap / dip length in seconds (ignored for `cut`). */
+    transitionSeconds: z.number().nonnegative().max(3).default(0.5),
+    /** Fade up from black at the very start of the film. 0 disables. */
+    fadeInSeconds: z.number().nonnegative().max(10).default(1),
+    /** Fade down to black at the very end of the film. 0 disables. */
+    fadeOutSeconds: z.number().nonnegative().max(10).default(1.5),
+    /**
+     * EBU R128 loudness-normalise each scene's audio before joining, so the
+     * per-scene ambient beds (which Flow's Omni model bakes in at inconsistent,
+     * quiet levels) sit at one consistent level across the film.
+     */
+    audioNormalize: z.boolean().default(true),
+    /** Integrated-loudness target in LUFS when `audioNormalize` is on. */
+    audioTargetLufs: z.number().min(-30).max(-8).default(-16),
+    /**
+     * Two-pass `loudnorm`: measure each clip first, then correct linearly.
+     * More accurate + predictable than the single-pass dynamic mode; costs one
+     * fast analysis pass per scene. Ignored when `audioNormalize` is false.
+     */
+    audioTwoPass: z.boolean().default(true),
+    /**
+     * Optional background music bed. `path` is relative to the project dir; use
+     * a track you have the right to use (e.g. CC0). Mixed under the scene audio
+     * at `gainDb`, `duck`ed beneath it via sidechain compression when louder
+     * moments hit, with a `fadeSeconds` musical fade at each end.
+     */
+    music: z
+      .object({
+        path: z.string().min(1),
+        gainDb: z.number().min(-60).max(0).default(-22),
+        duck: z.boolean().default(true),
+        fadeSeconds: z.number().nonnegative().max(15).default(2),
+      })
+      .optional(),
+    /**
+     * Scene dialogue handling.
+     * - `off`: `dialogue.text` is not voiced (default)
+     * - `tts`: synthesise it locally with macOS `say` (no paid API) and mix it
+     *   into that scene at `dialogue.timestampOffsetSeconds`
+     */
+    dialogue: z.enum(['off', 'tts']).default('off'),
+    /** macOS `say` voice for `dialogue: tts` (e.g. "Samantha"). Omit for the system default. */
+    dialogueVoice: z.string().optional(),
+    /** Gain applied to synthesised dialogue before it is mixed into the scene. */
+    dialogueGainDb: z.number().min(-30).max(12).default(2),
+    /**
+     * Optional colour-grade pass applied uniformly to every scene so
+     * independently-generated keyframes read as one film.
+     * - `none`: leave each scene as generated (default)
+     * - `ghibli-warm`: gentle contrast + warmth + saturation lift
+     */
+    grade: z.enum(['none', 'ghibli-warm']).default('none'),
+    /**
+     * Film-grain strength (FFmpeg `noise` filter, 0-40). 0 disables (default).
+     * A low value (~6-10) hides compression banding and adds a hand-drawn feel.
+     */
+    grain: z.number().min(0).max(40).default(0),
+    /**
+     * Output frame size.
+     * - `native`: match the first scene clip (default)
+     * - `720p` / `1080p`: scale-and-pad every scene to that box
+     */
+    outputResolution: z.enum(['native', '720p', '1080p']).default('native'),
+});
+export type ComposeConfig = z.infer<typeof ComposeConfigSchema>;
+
+/** Every compose setting at its default — used when a story.json omits `compose`. */
+export const DEFAULT_COMPOSE_CONFIG: ComposeConfig = ComposeConfigSchema.parse({});
+
 export const StoryConfigSchema = z.object({
   fps: z.number().int().positive().default(24),
   /**
@@ -124,6 +210,13 @@ export const StoryConfigSchema = z.object({
     .refine((m) => VIDEO_MODEL_IDS.includes(m), {
       message: `videoModel must be one of: ${VIDEO_MODEL_IDS.join(', ')}`,
     }),
+  /**
+   * Final-video assembly settings. Optional: a story.json with no `compose`
+   * key composes with every default (see DEFAULT_COMPOSE_CONFIG). Providing a
+   * partial object is fine — zod fills the rest of the fields from their
+   * defaults on parse.
+   */
+  compose: ComposeConfigSchema.optional(),
 });
 export type StoryConfig = z.infer<typeof StoryConfigSchema>;
 

@@ -46,6 +46,25 @@ export const SceneStateSchema = z.object({
 });
 export type SceneState = z.infer<typeof SceneStateSchema>;
 
+/**
+ * State of the one assembled final film (`pnpm ghibli compose`). Separate from
+ * per-scene state because it's a pure local FFmpeg join of the already-generated
+ * scene videos — no browser, no credits. `compositionHash` covers the ordered
+ * scene video hashes + durations + the resolved compose config, so an edit to
+ * any of those flips the film to needing a rebuild without touching a scene.
+ */
+export const FinalVideoStateSchema = z.object({
+  status: z.enum(['PENDING', 'COMPOSED', 'STALE', 'FAILED']),
+  videoPath: z.string().optional(),
+  compositionHash: z.string().optional(),
+  durationSeconds: z.number().optional(),
+  width: z.number().int().positive().optional(),
+  height: z.number().int().positive().optional(),
+  composedAt: z.string().optional(),
+  error: z.string().optional(),
+});
+export type FinalVideoState = z.infer<typeof FinalVideoStateSchema>;
+
 export const PROJECT_STATE_SCHEMA_VERSION = 2;
 
 export const ProjectStateSchema = z.object({
@@ -57,6 +76,8 @@ export const ProjectStateSchema = z.object({
   characters: z.record(z.string(), CharacterAssetStateSchema).default({}),
   locations: z.record(z.string(), LocationAssetStateSchema).default({}),
   scenes: z.record(z.string(), SceneStateSchema).default({}),
+  /** Optional so every pre-compose pipeline-state.json still parses unchanged. */
+  final: FinalVideoStateSchema.optional(),
 });
 export type ProjectState = z.infer<typeof ProjectStateSchema>;
 
@@ -168,6 +189,14 @@ export class ProjectStateManager {
   public setFlowWorkspaceUrl(url: string): ProjectState {
     const current = this.load();
     current.flowWorkspaceUrl = url;
+    this.save(current);
+    return current;
+  }
+
+  public updateFinal(update: Partial<FinalVideoState>): ProjectState {
+    const current = this.load();
+    const existing: FinalVideoState = current.final || { status: 'PENDING' };
+    current.final = { ...existing, ...update };
     this.save(current);
     return current;
   }

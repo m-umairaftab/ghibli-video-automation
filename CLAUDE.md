@@ -89,7 +89,8 @@ pnpm ghibli validate <id>                  # schema + structural lint, no browse
 pnpm ghibli compile <id>                   # recompute hashes/staleness, write prompt.txt files, no browser
 pnpm ghibli references --project <id>      # browser opens; character+location reference images
 pnpm ghibli scenes --project <id>          # browser opens; per-scene image -> video, sequential
-pnpm ghibli run --project <id>             # compile+references+scenes in one browser session
+pnpm ghibli run --project <id>             # compile+references+scenes (one browser session) then compose; --skip-compose to stop after scenes
+pnpm ghibli compose --project <id>         # just the assembly step: scene clips -> final/film.mp4 (local FFmpeg, no browser, no credits)
 pnpm ghibli status <id>                    # print pipeline-state.json as a table, no browser
 pnpm ghibli character <id> --project <p>   # after editing one character in story.json: recompile + regenerate just that reference
 pnpm ghibli location <id> --project <p>    # same, for one location
@@ -126,16 +127,80 @@ window, her whole body clearly separated from the window frame and glass")
 rather than leaving it to the generic instruction alone — the more specific
 the spatial description, the fewer compositing glitches Flow produces.
 
+## Final video composition (`pnpm ghibli compose`)
+
+`src/compose/` assembles the per-scene `video.mp4` clips into one
+`projects/<id>/final/film.mp4`. It is **100% local FFmpeg** — no browser, no
+Google Flow, **no generation credits**. It does not generate or regenerate any
+scene; it only joins what `scenes`/`run` already produced.
+
+`run` invokes it as a final phase after the browser closes (skippable with
+`--skip-compose`); the compose phase there is non-fatal on a missing FFmpeg or
+unmet blockers (scenes already succeeded — only a genuine FFmpeg error exits
+non-zero). `pnpm ghibli compose` runs the same phase standalone.
+
+- **Hard gate**: every scene must be `COMPLETED` with a probeable `video.mp4`,
+  and no scene's authored content may have drifted from its recorded
+  `planHash`. Any of those is a blocker (`compose` prints them and exits 1) —
+  run `compile` + `scenes` first.
+- **What it does**, driven by `story.config.compose` (all optional, all
+  defaulted — see `ComposeConfigSchema` / `DEFAULT_COMPOSE_CONFIG` in
+  `src/core/types.ts`):
+  - **Video**: per-scene scale/pad + fps/pixfmt normalise → optional `grade`
+    (`ghibli-warm` = gentle eq + warm colorbalance) → optional `grain` (0-40,
+    the `noise` filter) → join with `transition` (`crossfade` / `dip-to-black` /
+    `cut`, `transitionSeconds`) → head/tail fade from/to black (`fadeInSeconds`
+    / `fadeOutSeconds`).
+  - **Audio** (parallel): per-scene EBU R128 `loudnorm` to `audioTargetLufs`
+    (Flow's Omni model bakes a quiet, inconsistent ambient bed into every clip
+    — this levels them), two-pass by default (`audioTwoPass`: a measurement
+    pass per clip via `ffmpeg-runner.measureLoudness`, then a linear
+    correction) → per-scene dialogue mixed in if `dialogue: 'tts'` → join with
+    `acrossfade` → head/tail `afade` → optional `music` bed (looped, gain-set,
+    faded, side-chain-`duck`ed under the scene audio) → a final `alimiter`
+    true-peak safety limiter (dialogue/music mixes are `normalize=0`, so the
+    master bus can exceed 0 dBFS without it).
+  - **Dialogue** (`dialogue: 'tts'`): each scene's authored `dialogue.text` is
+    voiced locally with macOS `say` (`src/compose/tts.ts` — no paid API, no
+    network), written to `audio/tts/scene-NN-dialogue.aiff`, and `adelay`ed to
+    `dialogue.timestampOffsetSeconds` before being mixed into that scene. Not on
+    macOS / `say` missing → a warning, the line is left silent, nothing fails.
+  - **Music** (`music.path`, relative to the project dir): bring your own track
+    you have the right to use (e.g. CC0). A missing file is a blocker.
+- **This FFmpeg build has no `drawtext` / `subtitles` / libass**, so there is
+  no text rendering — no burnt-in title cards or subtitles. Don't add a
+  compose feature that needs them without checking `ffmpeg -filters` first.
+  `ffmpegAvailable()` / `ttsAvailable()` are memoised per process — the `say`
+  probe alone is ~1-2 s, so never un-memoise them.
+- **Idempotent**: `pipeline-state.json` `final.compositionHash` covers the
+  ordered scene video hashes + durations, the resolved compose config, the
+  dialogue lines (text hash + placement) and the music file hash + mix. The
+  measured loudness values are *not* in the hash (they derive from the clip
+  bytes, which are). An unchanged film is skipped; `--force` rebuilds;
+  `--dry-run` prints the exact `ffmpeg` argv without running it. Never wipe
+  `final/` — a rebuild overwrites the one `film.mp4` in place.
+- The pure parts (`filtergraph.ts` graph construction — including the
+  dialogue/music/limiter graph; `composition.ts` config resolution / hashing /
+  blocker + dialogue-plan detection) are unit-tested with no FFmpeg;
+  `test/compose-composer.test.ts` runs real end-to-end assemblies (plain,
+  two-pass + ducked music, dialogue TTS) on tiny generated fixture clips and
+  `describe.skipIf`s itself when FFmpeg (or, for the dialogue case, `say`) is
+  absent.
+
 ## Testing conventions
 
 - `vitest run` (`pnpm test`) + `tsc` (`pnpm build`) must both stay green.
 - Pure logic (`src/story/compiler.ts`, `src/pipeline/project-state.ts`,
-  `src/pipeline/dependency.ts`) is unit tested directly, no mocks needed —
+  `src/pipeline/dependency.ts`, `src/compose/filtergraph.ts`,
+  `src/compose/composition.ts`) is unit tested directly, no mocks needed —
   see `test/compiler.test.ts`, `test/project-state.test.ts`,
-  `test/dependency.test.ts`, and the shared fixture in
+  `test/dependency.test.ts`, `test/compose-filtergraph.test.ts`,
+  `test/compose-composition.test.ts`, and the shared fixture in
   `test/fixtures/sample-story.ts`.
 - Anything touching Playwright is tested with a hand-built mock `Page` object
   (see `test/flow-workspace.test.ts`, `test/extraction-validation.test.ts`)
   — never a real browser or a real Flow call in the automated suite.
 - Never run a live Flow generation, and never create a Flow project, without
   the user's explicit go-ahead for that specific run.
+- `pnpm ghibli compose` is safe to run unprompted — it is local FFmpeg only
+  and spends no credits.

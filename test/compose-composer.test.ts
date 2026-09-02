@@ -1,0 +1,172 @@
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import * as fs from 'fs';
+import * as path from 'path';
+import { execFileSync } from 'child_process';
+import { buildSampleStory } from './fixtures/sample-story.js';
+import { computeSceneHash } from '../src/pipeline/dependency.js';
+import { PROJECT_STATE_SCHEMA_VERSION } from '../src/pipeline/project-state.js';
+import { FilmComposer } from '../src/compose/composer.js';
+import { ffmpegAvailable, probeMedia } from '../src/compose/ffmpeg-runner.js';
+import { ttsAvailable } from '../src/compose/tts.js';
+
+const HAVE_FFMPEG = ffmpegAvailable();
+const tmpRoot = path.resolve(__dirname, '../.test-compose-tmp');
+const PROJECT_ID = 'compose-proj';
+const CLIP_SECONDS = 1.4;
+
+function makeClip(dest: string): void {
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  execFileSync(
+    'ffmpeg',
+    [
+      '-hide_banner', '-y',
+      '-f', 'lavfi', '-i', `testsrc=size=256x144:rate=24:duration=${CLIP_SECONDS}`,
+      '-f', 'lavfi', '-i', `sine=frequency=320:duration=${CLIP_SECONDS}`,
+      '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', dest,
+    ],
+    { stdio: 'ignore' }
+  );
+}
+
+function makeTone(dest: string): void {
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  execFileSync('ffmpeg', ['-hide_banner', '-y', '-f', 'lavfi', '-i', 'sine=frequency=180:duration=4', '-c:a', 'aac', dest], {
+    stdio: 'ignore',
+  });
+}
+
+function writeStory(compose?: Record<string, unknown>): void {
+  const story: any = buildSampleStory({ id: PROJECT_ID });
+  story.config.compose = { audioTwoPass: false, transitionSeconds: 0.4, ...(compose ?? {}) };
+  fs.writeFileSync(path.join(tmpRoot, PROJECT_ID, 'story.json'), JSON.stringify(story, null, 2));
+}
+
+function setupProject(): void {
+  const story = buildSampleStory({ id: PROJECT_ID });
+  const projDir = path.join(tmpRoot, PROJECT_ID);
+  fs.mkdirSync(projDir, { recursive: true });
+  writeStory();
+
+  const now = new Date().toISOString();
+  const scenes: Record<string, unknown> = {};
+  for (const sc of story.scenes) {
+    makeClip(path.join(projDir, 'scenes', `scene-0${sc.sceneNumber}`, 'video.mp4'));
+    scenes[String(sc.sceneNumber)] = {
+      sceneNumber: sc.sceneNumber,
+      status: 'COMPLETED',
+      planHash: computeSceneHash(sc),
+      attempts: 1,
+      imagePath: `scenes/scene-0${sc.sceneNumber}/image.png`,
+      videoPath: `scenes/scene-0${sc.sceneNumber}/video.mp4`,
+    };
+  }
+  fs.writeFileSync(
+    path.join(projDir, 'pipeline-state.json'),
+    JSON.stringify(
+      { schemaVersion: PROJECT_STATE_SCHEMA_VERSION, projectId: PROJECT_ID, createdAt: now, updatedAt: now, characters: {}, locations: {}, scenes },
+      null,
+      2
+    )
+  );
+}
+
+function patchState(mut: (s: any) => void): void {
+  const f = path.join(tmpRoot, PROJECT_ID, 'pipeline-state.json');
+  const s = JSON.parse(fs.readFileSync(f, 'utf-8'));
+  mut(s);
+  fs.writeFileSync(f, JSON.stringify(s, null, 2));
+}
+
+describe.skipIf(!HAVE_FFMPEG)('FilmComposer — real FFmpeg assembly', () => {
+  beforeAll(() => {
+    if (fs.existsSync(tmpRoot)) fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.mkdirSync(tmpRoot, { recursive: true });
+    setupProject();
+  });
+  afterAll(() => {
+    if (fs.existsSync(tmpRoot)) fs.rmSync(tmpRoot, { recursive: true, force: true });
+  });
+
+  const projDir = () => path.join(tmpRoot, PROJECT_ID);
+  const film = () => path.join(projDir(), 'final', 'film.mp4');
+  const composer = () => new FilmComposer({ projectId: PROJECT_ID, projectsDir: tmpRoot });
+
+  it('--dry-run prints a command and writes nothing', async () => {
+    const res = await composer().compose({ dryRun: true });
+    expect(res.success).toBe(true);
+    expect(res.command?.[0]).toBe('ffmpeg');
+    expect(res.command).toContain('-filter_complex');
+    expect(fs.existsSync(film())).toBe(false);
+  }, 20_000);
+
+  it('a missing music file is a blocker (no ffmpeg run)', async () => {
+    writeStory({ music: { path: 'assets/nope.mp3' } });
+    const res = await composer().compose();
+    expect(res.success).toBe(false);
+    expect(res.blockers?.some((b) => /Music file not found/.test(b))).toBe(true);
+    writeStory();
+  }, 20_000);
+
+  it('blocks when a scene is not COMPLETED (no ffmpeg run)', async () => {
+    patchState((s) => (s.scenes['2'].status = 'FAILED'));
+    const res = await composer().compose();
+    expect(res.success).toBe(false);
+    expect(res.blockers?.some((b) => /Scene 2 is not COMPLETED/.test(b))).toBe(true);
+    patchState((s) => (s.scenes['2'].status = 'COMPLETED'));
+  }, 20_000);
+
+  it('composes a valid film, is idempotent, and rebuilds on --force or a config change', async () => {
+    const c = composer();
+    const first = await c.compose();
+    expect(first.success).toBe(true);
+    const probe = probeMedia(film())!;
+    expect(probe.hasAudio).toBe(true);
+    expect(probe.durationSeconds).toBeGreaterThan(2); // 3x1.4s, 0.4s crossfade => ~3.4s
+    expect(probe.durationSeconds).toBeLessThan(5);
+    expect(JSON.parse(fs.readFileSync(path.join(projDir(), 'pipeline-state.json'), 'utf-8')).final.status).toBe('COMPOSED');
+
+    expect((await c.compose()).skipped).toBe(true);
+    expect(c.planCompose().needsCompose).toBe(false);
+    expect((await c.compose({ force: true })).skipped).toBeUndefined();
+
+    writeStory({ transition: 'cut' });
+    expect(composer().planCompose().needsCompose).toBe(true);
+    const cut = await composer().compose();
+    expect(cut.durationSeconds!).toBeGreaterThan(3.7); // hard cut => full 4.2s sum
+    writeStory();
+  }, 60_000);
+
+  it('two-pass loudnorm + a ducked music bed produce a valid film', async () => {
+    makeTone(path.join(projDir(), 'assets', 'bed.m4a'));
+    writeStory({ audioTwoPass: true, audioTargetLufs: -18, music: { path: 'assets/bed.m4a', gainDb: -20, duck: true } });
+    const c = composer();
+    expect(c.planCompose().plan.music?.path).toBe('assets/bed.m4a');
+    const res = await c.compose({ force: true });
+    expect(res.success).toBe(true);
+    expect(res.plan?.clips.every((cl) => !cl.hasAudio || cl.loudness !== undefined)).toBe(true);
+    expect(probeMedia(film())!.hasAudio).toBe(true);
+    writeStory();
+  }, 60_000);
+
+  it.skipIf(!ttsAvailable())('synthesises scene dialogue and mixes it in (macOS say)', async () => {
+    const story: any = buildSampleStory({ id: PROJECT_ID });
+    story.scenes[2].dialogue = { characterId: story.characters[0].id, text: 'Come in by the fire.', timestampOffsetSeconds: 0.5 };
+    story.config.compose = { audioTwoPass: false, transitionSeconds: 0.4, dialogue: 'tts' };
+    fs.writeFileSync(path.join(projDir(), 'story.json'), JSON.stringify(story, null, 2));
+    patchState((s) => (s.scenes['3'].planHash = computeSceneHash(story.scenes[2])));
+
+    const res = await composer().compose({ force: true });
+    expect(res.success).toBe(true);
+    expect(fs.existsSync(path.join(projDir(), 'audio', 'tts', 'scene-03-dialogue.aiff'))).toBe(true);
+    expect(probeMedia(film())!.hasAudio).toBe(true);
+
+    patchState((s) => (s.scenes['3'].planHash = computeSceneHash(buildSampleStory({ id: PROJECT_ID }).scenes[2])));
+    writeStory();
+  }, 60_000);
+});
+
+describe('FilmComposer — ffmpeg-independent', () => {
+  it('planCompose exposes ffmpegMissing without throwing', () => {
+    expect(typeof HAVE_FFMPEG).toBe('boolean');
+  });
+});

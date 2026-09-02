@@ -6,6 +6,7 @@ import { compileCommand } from '../src/cli/commands/compile.js';
 import { referencesCommand } from '../src/cli/commands/references.js';
 import { scenesCommand } from '../src/cli/commands/scenes.js';
 import { runCommand } from '../src/cli/commands/run.js';
+import { composeCommand } from '../src/cli/commands/compose.js';
 import { statusCommand } from '../src/cli/commands/status.js';
 import { characterSyncCommand } from '../src/cli/commands/character.js';
 import { locationSyncCommand } from '../src/cli/commands/location.js';
@@ -94,14 +95,30 @@ program
 
 program
   .command('run')
-  .description('Orchestrator: compile -> references -> scenes, one browser session, idempotent/resumable')
+  .description('Orchestrator: compile -> references -> scenes -> compose, one browser session, idempotent/resumable')
   .requiredOption('-p, --project <projectId>', 'Project ID')
   .option('-d, --debug', 'Keep browser open on failure for manual inspection')
+  .option('--skip-compose', 'Stop after scenes; do not assemble the final film')
   .action(async (options) => {
     try {
       await runCommand(options);
     } catch (err: any) {
       console.error('Run error:', err.message || err);
+      process.exit(1);
+    }
+  });
+
+program
+  .command('compose')
+  .description('Assemble per-scene clips into the final film — transitions, colour grade, audio levelling (local FFmpeg, no browser, no credits)')
+  .requiredOption('-p, --project <projectId>', 'Project ID')
+  .option('-f, --force', 'Rebuild even if the composition is unchanged')
+  .option('--dry-run', 'Print the FFmpeg command that would run, without executing it')
+  .action(async (options: { project: string; force?: boolean; dryRun?: boolean }) => {
+    try {
+      await composeCommand(options);
+    } catch (err: any) {
+      console.error('Compose error:', err.message || err);
       process.exit(1);
     }
   });

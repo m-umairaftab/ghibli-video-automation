@@ -41,5 +41,15 @@ export async function statusCommand(projectId: string): Promise<void> {
     const s = state.scenes[String(n)];
     console.log(`  Scene ${String(n).padStart(2, '0')}                  ${statusColor(s.status)}${s.error ? chalk.red(`  (${s.error})`) : ''}`);
   }
+
+  console.log(chalk.bold('\nFinal film:'));
+  if (state.final) {
+    const f = state.final;
+    const dims = f.width && f.height ? ` ${f.width}x${f.height}` : '';
+    const dur = f.durationSeconds ? ` ${f.durationSeconds.toFixed(1)}s` : '';
+    console.log(`  film.mp4                 ${statusColor(f.status)}${chalk.gray(dims + dur)}${f.error ? chalk.red(`  (${f.error})`) : ''}`);
+  } else {
+    console.log(chalk.gray('  (not composed yet — run `pnpm ghibli compose <id>` once every scene is COMPLETED)'));
+  }
   console.log();
 }

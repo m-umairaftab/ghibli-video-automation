@@ -3,6 +3,7 @@ import { ProjectStore } from '../../storage/project-store.js';
 import { ProjectStateManager } from '../../pipeline/project-state.js';
 import { MasterReferenceGenerator } from '../../pipeline/master-reference-generator.js';
 import { ScenePipelineRunner } from '../../pipeline/scene-pipeline.js';
+import { FilmComposer } from '../../compose/composer.js';
 import { BrowserManager } from '../../browser/context.js';
 import { ensureBrowserSession } from '../../pipeline/browser-session.js';
 import { compileOrExit } from '../shared.js';
@@ -11,15 +12,21 @@ import { DEFAULT_FLOW_URL } from '../../core/config.js';
 export interface RunOptions {
   project: string;
   debug?: boolean;
+  skipCompose?: boolean;
 }
 
 /**
- * Orchestrates compile -> references -> scenes end to end, sharing ONE
- * browser session across the references and scenes phases so the Flow
- * workspace never gets navigated away from and back to more than necessary.
+ * Orchestrates compile -> references -> scenes -> compose end to end.
  *
- * Google Flow is only opened if there is actual generation work to do —
- * a fully up-to-date project reports "nothing to do" and never launches a
+ * The references + scenes phases share ONE browser session so the Flow
+ * workspace is never navigated away from and back more than necessary. The
+ * compose phase is pure local FFmpeg — no browser, no generation credits — and
+ * runs after the browser is closed, assembling the final film from the scene
+ * clips that just finished.
+ *
+ * Google Flow is only opened when there is real generation work to do. A
+ * project whose references + scenes are all current but whose compose config
+ * (or a scene clip) changed still gets its final film rebuilt here, without a
  * browser.
  */
 export async function runCommand(options: RunOptions): Promise<void> {
@@ -38,46 +45,116 @@ export async function runCommand(options: RunOptions): Promise<void> {
 
   const refGenerator = new MasterReferenceGenerator({ projectId: options.project, debug: options.debug });
   const sceneRunner = new ScenePipelineRunner({ projectId: options.project, debug: options.debug });
+  const composer = new FilmComposer({ projectId: options.project });
 
   const refPlan = refGenerator.planReferences();
   const scenePlan = sceneRunner.planScenes();
+  const browserWorkNeeded = refPlan.pending.length > 0 || scenePlan.needsBrowser;
 
-  if (refPlan.pending.length === 0 && !scenePlan.needsBrowser) {
-    console.log(chalk.bold.green('🎉 Nothing to do — every reference and scene is already up to date. Google Flow was not opened.\n'));
+  // When browser work is queued, scene state will change under us, so the
+  // compose decision is only meaningful *after* that runs (composePhase
+  // re-plans). Only pre-check compose when nothing else is pending.
+  if (!browserWorkNeeded) {
+    if (options.skipCompose) {
+      console.log(
+        chalk.bold.green('🎉 References + scenes are already up to date. Google Flow was not opened.') +
+          chalk.gray('\n   Compose skipped (--skip-compose).\n')
+      );
+      return;
+    }
+    if (!composer.planCompose().needsCompose) {
+      console.log(
+        chalk.bold.green(
+          '🎉 Nothing to do — every reference, scene and the final film are already up to date. Google Flow was not opened.\n'
+        )
+      );
+      return;
+    }
+    console.log(chalk.gray('▶ Phases: references + scenes — all up to date, Google Flow not opened.'));
+  } else {
+    const state = stateManager.load();
+    const browserManager = new BrowserManager();
+    const page = await ensureBrowserSession(browserManager, {
+      flowUrl: DEFAULT_FLOW_URL,
+      workspaceUrl: state.flowWorkspaceUrl,
+      headless: false,
+      debug: options.debug ?? false,
+    });
+
+    try {
+      if (refPlan.pending.length > 0) {
+        console.log(chalk.bold.cyan('\n▶ Phase: references'));
+        const refResult = await refGenerator.generate({}, page);
+        if (!refResult.success) {
+          console.error(chalk.bold.red(`\n❌ Reference generation failed: ${refResult.error}`));
+          process.exit(1);
+        }
+      } else {
+        console.log(chalk.gray('\n▶ Phase: references — all up to date, skipped'));
+      }
+
+      console.log(chalk.bold.cyan('\n▶ Phase: scenes'));
+      const sceneResult = await sceneRunner.run({}, page);
+      if (!sceneResult.success) {
+        console.error(chalk.bold.red(`\n❌ Scene generation failed: ${sceneResult.error}`));
+        process.exit(1);
+      }
+      console.log(chalk.bold.green(`\n✓ Scenes: ${sceneResult.scenesCompleted}/${sceneResult.scenesRequested.length} complete.`));
+    } finally {
+      await browserManager.close();
+      console.log(chalk.gray('🔒 Persistent browser session closed.'));
+    }
+  }
+
+  if (options.skipCompose) {
+    console.log(chalk.gray('\n▶ Phase: compose — skipped (--skip-compose). Run `pnpm ghibli compose --project ' + options.project + '` when ready.\n'));
+    console.log(chalk.bold.green('🎉 Run complete.\n'));
     return;
   }
 
-  const state = stateManager.load();
-  const browserManager = new BrowserManager();
-  const page = await ensureBrowserSession(browserManager, {
-    flowUrl: DEFAULT_FLOW_URL,
-    workspaceUrl: state.flowWorkspaceUrl,
-    headless: false,
-    debug: options.debug ?? false,
-  });
+  console.log(chalk.bold.cyan('\n▶ Phase: compose  (local FFmpeg — no browser, no credits)'));
+  await composePhase(composer);
+  console.log(chalk.bold.green('\n🎉 Run complete.\n'));
+}
 
-  try {
-    if (refPlan.pending.length > 0) {
-      console.log(chalk.bold.cyan('\n▶ Phase: references'));
-      const refResult = await refGenerator.generate({}, page);
-      if (!refResult.success) {
-        console.error(chalk.bold.red(`\n❌ Reference generation failed: ${refResult.error}`));
-        process.exit(1);
-      }
-    } else {
-      console.log(chalk.gray('\n▶ Phase: references — all up to date, skipped'));
-    }
+/**
+ * Assemble the final film from the just-finished scene clips. Non-fatal for
+ * environmental reasons (no FFmpeg) or not-ready reasons (blockers) — the
+ * expensive generation already succeeded; only a genuine FFmpeg failure exits
+ * non-zero.
+ */
+async function composePhase(composer: FilmComposer): Promise<void> {
+  const { plan, needsCompose, ffmpegMissing } = composer.planCompose();
 
-    console.log(chalk.bold.cyan('\n▶ Phase: scenes'));
-    const sceneResult = await sceneRunner.run({}, page);
-    if (!sceneResult.success) {
-      console.error(chalk.bold.red(`\n❌ Scene generation failed: ${sceneResult.error}`));
-      process.exit(1);
-    }
-
-    console.log(chalk.bold.green(`\n🎉 Run complete: ${sceneResult.scenesCompleted}/${sceneResult.scenesRequested.length} scene(s).\n`));
-  } finally {
-    await browserManager.close();
-    console.log(chalk.gray('🔒 Persistent browser session closed.'));
+  if (ffmpegMissing) {
+    console.log(
+      chalk.yellow('⚠️  Skipped — ffmpeg / ffprobe not on PATH.') +
+        chalk.gray('\n   Scenes are done. Install FFmpeg (`brew install ffmpeg`), then run `pnpm ghibli compose --project <id>`.')
+    );
+    return;
   }
+
+  if (plan.blockers.length > 0) {
+    console.log(chalk.yellow(`⚠️  Skipped — ${plan.blockers.length} blocker(s):`));
+    plan.blockers.forEach((b) => console.log(chalk.yellow(`   - ${b}`)));
+    return;
+  }
+
+  plan.warnings.forEach((w) => console.log(chalk.yellow(`⚠️  ${w}`)));
+
+  if (!needsCompose) {
+    console.log(chalk.green('✓ Final film already up to date.'));
+    return;
+  }
+
+  const result = await composer.compose();
+  (result.warnings ?? []).forEach((w) => console.log(chalk.yellow(`⚠️  ${w}`)));
+  if (!result.success) {
+    console.error(chalk.bold.red(`\n❌ Compose failed: ${result.error ?? (result.blockers ?? []).join('; ')}`));
+    process.exit(1);
+  }
+
+  const mb = result.sizeBytes ? (result.sizeBytes / 1024 / 1024).toFixed(1) : '?';
+  console.log(chalk.bold.green(`✓ Final film: ${result.outputPath}`));
+  console.log(chalk.gray(`   ${result.durationSeconds?.toFixed(2)}s · ${result.width}x${result.height} · ${mb} MB`));
 }
