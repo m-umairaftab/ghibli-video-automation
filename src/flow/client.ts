@@ -22,7 +22,7 @@ export class FlowClient {
 
   constructor(config: FlowClientConfig = {}) {
     this.browserManager = new BrowserManager(config.profileDir || './.browser-profile');
-    this.flowUrl = config.flowUrl || 'https://labs.google/fx/tools/image-fx';
+    this.flowUrl = config.flowUrl || 'https://labs.google/fx/tools/flow';
     this.headless = config.headless ?? false;
     this.debug = config.debug ?? false;
   }

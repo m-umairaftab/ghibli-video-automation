@@ -53,7 +53,7 @@ export class FlowImageGenerator {
     }
 
     console.log(chalk.yellow('⏳ Checking if on landing page, welcome modal, or creation workspace...'));
-    await page.waitForTimeout(1500);
+    await page.waitForTimeout(2500);
 
     // 1. Dismiss any welcome / onboarding modal if present
     await this.dismissWelcomeModals(page);
@@ -62,30 +62,68 @@ export class FlowImageGenerator {
     if (await FlowClient.isAuthPage(page)) {
       console.log(chalk.yellow('⚠️ Redirected to Google Sign-in for Flow workspace.'));
       await HumanInteraction.waitForUserConfirmation(
-        'Google sign-in required to access Google Flow / AI Test Kitchen.\nPlease log into your Google account in the opened Chrome window and wait until you are redirected back to the Flow workspace.'
+        'Google sign-in required to access Google Flow.\nPlease log into your Google account in the opened Chrome window and wait until you are redirected back to the Flow landing page.'
       );
       await page.waitForLoadState('domcontentloaded').catch(() => {});
       await page.waitForTimeout(4000);
       console.log(chalk.green(`✓ Returned from authentication to URL: ${page.url()}`));
     }
 
-    // 3. If on project picker landing page, open or create a project
-    const newProjectBtn = page.locator(
-      'button:has-text("New project"), button:has-text("Create new"), button:has-text("New Project"), button:has-text("New flow")'
-    ).first();
-
-    if (await newProjectBtn.isVisible().catch(() => false)) {
-      console.log(chalk.yellow('⏳ Entering creation project workspace...'));
-      console.log(chalk.cyan('👉 Clicking "button:has-text(\\"New project\\")" to enter project...'));
-      await newProjectBtn.click();
-      await page.waitForLoadState('domcontentloaded').catch(() => {});
-      try {
-        await page.waitForURL('**/project/*', { timeout: 15000 });
-      } catch (e) {
-        console.log(chalk.yellow('Warning: URL did not change to /project/* in time, continuing...'));
+    // 3. If Flow dropped us straight into a project workspace, and its prompt
+    //    input is present, we're already done.
+    if (page.url().includes('/project/')) {
+      const alreadyInWorkspace = await this.findInputAcrossFrames(page, FLOW_SELECTORS.input.promptTextarea, 8000);
+      if (alreadyInWorkspace) {
+        console.log(chalk.green(`✓ Already in a Flow workspace: ${page.url()}`));
+        return page.url();
       }
-      await page.waitForTimeout(3000);
     }
+
+    // 4. On the Flow landing/projects page, open a fresh project. The app is a
+    //    heavy SPA — a single early visibility check misses the button while it
+    //    is still hydrating, so poll for it (this was the "Could not locate Flow
+    //    prompt input" failure: the check ran before "New project" rendered, the
+    //    code fell through, and generateImage then looked for a prompt box that
+    //    only exists *inside* a project).
+    const newProjectSelector =
+      'button:has-text("New project"), button:has-text("New Project"), button:has-text("Create new"), button:has-text("New flow"), [role="button"]:has-text("New project")';
+    let newProjectBtn: Locator | null = null;
+    const deadline = Date.now() + 30000;
+    while (Date.now() < deadline) {
+      await this.dismissWelcomeModals(page);
+      const candidate = page.locator(newProjectSelector).first();
+      if (await candidate.isVisible().catch(() => false)) {
+        newProjectBtn = candidate;
+        break;
+      }
+      await page.waitForTimeout(1000);
+    }
+
+    if (!newProjectBtn) {
+      throw new Error(
+        `Could not find a "New project" control on the Flow landing page after 30s (URL: ${page.url()}). ` +
+          `The Flow UI has likely changed again — re-run a selector inspection before retrying.`
+      );
+    }
+
+    console.log(chalk.cyan('👉 Clicking "New project" to open a fresh Flow workspace...'));
+    await newProjectBtn.click();
+    await page.waitForLoadState('domcontentloaded').catch(() => {});
+    try {
+      await page.waitForURL('**/project/*', { timeout: 20000 });
+    } catch {
+      console.log(chalk.yellow('Warning: URL did not change to /project/* in time, continuing...'));
+    }
+
+    // 5. Confirm the workspace actually loaded a usable prompt input before
+    //    handing back — fail loudly rather than let a later step guess.
+    const workspaceReady = await this.findInputAcrossFrames(page, FLOW_SELECTORS.input.promptTextarea, 20000);
+    if (!workspaceReady) {
+      throw new Error(
+        `Opened a Flow project (${page.url()}) but no prompt input appeared within 20s — the in-workspace selectors (FLOW_SELECTORS.input.promptTextarea) may be stale.`
+      );
+    }
+    console.log(chalk.green(`✓ Flow workspace ready: ${page.url()}`));
     return page.url();
   }
 
