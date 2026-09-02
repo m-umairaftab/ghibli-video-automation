@@ -80,6 +80,64 @@ ASCII `snake_case` and describe the role (`char_grandmother`,
 (`GHIBLI_STYLE_PROMPT_PREFIX` and the master-reference prompt builders), not the
 language the script is written in.
 
+## Flow content-policy triggers (empirically observed — keep this updated)
+
+Flow occasionally refuses a generation with "This generation might violate our
+policies." A single occurrence can be transient flakiness — retry once as-is
+before concluding it's a genuine content block. A **repeat failure on the
+identical prompt** is signal, not noise, and should be treated as real
+evidence about what in the story content is triggering it. When a new trigger
+is confirmed (or a hypothesized one is ruled out), add/update an entry here so
+the next story is authored to avoid it from the first draft, instead of
+discovering it live mid-generation:
+
+- **Case study — a doorway/threshold "welcome them in from the rain" shot,
+  `ghibli-rainy-cottage` scene 5.** A scene where an adult grandmother
+  character welcomes a younger character in from the rain, framed as a
+  `"medium two-shot at the doorway"` / `"just inside the threshold, facing the
+  open door"`, failed on content-safety grounds **six times in a row** across
+  very different fixes, each of which turned out NOT to be the real cause:
+  1. Removing every physical-contact phrase ("drawing her in by the
+     shoulder", etc.) from `visualDescription`/`transition.*`/`motionPrompt`
+     — still failed identically. (Contact language *can* hide in
+     `composition.foreground/midground/background` too, not just the obvious
+     narrative fields — the first pass here missed a copy of the same phrase
+     sitting in `composition.midground` — but even after scrubbing every
+     field, the block persisted.)
+  2. Aging the character up and rewriting her framing from "18 years
+     old"/"teenage girl" to "23 years old"/"young woman" throughout
+     `appearance.*`/`canonicalDescription`/`voiceDescription`/`synopsis` —
+     **still failed identically**, twice (once on the first try, once on a
+     plain identical retry, which also ruled out simple non-determinism).
+  3. A diagnostic control — generating a *different* scene with the exact
+     same three characters (adult grandmother + the same young character +
+     the cat), same reference images, just a different composition (a
+     three-shot at a table, not a doorway) — **succeeded on the first try**.
+     This proved the character pairing itself was never the problem.
+  4. The fix that actually worked: rewriting the scene's `camera`/
+     `composition` away from the close doorway/threshold two-shot into a
+     **wide establishing shot of the room**, keeping the same story beat
+     (character already a few steps inside, mid-greeting) instead of framing
+     the literal moment of being let in through a door. This cleared the
+     block on the first attempt.
+  - **Takeaway**: a tight "person let in at a doorway/threshold" framing
+    appears to be a real, independent trigger for Flow's classifier —
+    separate from touch language and from a character's stated age, both of
+    which looked plausible but were disproven here. When a scene's premise is
+    "someone is welcomed/let in out of the rain/cold," default to a wide
+    room shot where the character is already a few steps inside, rather than
+    a close shot centered on the door/threshold itself.
+  - **Don't stop at the first plausible fix** — this took three wrong
+    diagnoses (touch, then age, then confirmed via a same-cast control scene)
+    before the actual trigger (the doorway framing) was found. A repeat
+    failure after a content fix is real signal that the fix targeted the
+    wrong thing, not that the block is random.
+  - Separate, earlier precedent from before this file existed: a 9-year-old
+    girl character was rejected outright and replaced with a cat rather than
+    reworking the story around a child — minor-coded characters generally
+    remain a live risk factor even though they weren't the cause in this
+    specific case.
+
 ## Workflow
 
 ```
