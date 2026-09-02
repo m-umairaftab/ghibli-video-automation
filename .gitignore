@@ -67,6 +67,10 @@ playwright/.cache/
 *.tmp
 *.temp
 .temp/
+# Throwaway diagnostic scripts (Flow DOM inspection etc.)
+/_*.ts
+/_*.mjs
+/_*.js
 
 # ==========================================
 # Operating System Files

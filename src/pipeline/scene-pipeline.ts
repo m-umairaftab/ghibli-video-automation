@@ -11,7 +11,12 @@ import { StoryCompiler } from '../story/compiler.js';
 import { applyCompileResult } from './apply-compile.js';
 import { ensureBrowserSession, resetWorkspaceForNext } from './browser-session.js';
 import { Scene, Story } from '../core/types.js';
-import { DEFAULT_FLOW_URL, DEFAULT_IMAGE_TIMEOUT_MS, DEFAULT_VIDEO_TIMEOUT_MS } from '../core/config.js';
+import {
+  DEFAULT_FLOW_URL,
+  DEFAULT_IMAGE_TIMEOUT_MS,
+  DEFAULT_VIDEO_TIMEOUT_MS,
+  DEFAULT_VIDEO_DURATION_TOLERANCE_S,
+} from '../core/config.js';
 import {
   resolveTargetSceneNumbers,
   findUngeneratedReferences,
@@ -108,7 +113,7 @@ export class ScenePipelineRunner {
       const sceneDir = this.projectStore.sceneDir(this.projectId, n);
       const scene = story.scenes.find((s) => s.sceneNumber === n)!;
       const imageValid = MediaValidator.validateImage(path.join(sceneDir, 'image.png')).valid;
-      const videoValid = MediaValidator.validateVideo(path.join(sceneDir, 'video.mp4'), scene.durationSeconds, 2.5).valid;
+      const videoValid = MediaValidator.validateVideo(path.join(sceneDir, 'video.mp4'), scene.durationSeconds, DEFAULT_VIDEO_DURATION_TOLERANCE_S).valid;
       if (sceneNeedsBrowser(state.scenes[String(n)]?.status, imageValid, videoValid, options.force)) {
         needsBrowser = true;
         break;
@@ -304,14 +309,14 @@ export class ScenePipelineRunner {
           // A video generated from the OLD keyframe is stale the moment the
           // image was regenerated, even if the scene itself wasn't the one
           // flagged STALE (e.g. it was simply never generated before).
-          const vidCheck = MediaValidator.validateVideo(videoPath, scene.durationSeconds, 2.5);
+          const vidCheck = MediaValidator.validateVideo(videoPath, scene.durationSeconds, DEFAULT_VIDEO_DURATION_TOLERANCE_S);
           if (!sceneVideoNeedsRegeneration(sceneState?.status, vidCheck.valid, imageWasRegenerated, options.force)) {
             console.log(chalk.green(`✓ Valid video already exists (${vidCheck.durationSeconds?.toFixed(2)}s). Skipping.`));
             summary.videoValid = true;
             summary.videoSizeMb = vidCheck.sizeBytes / 1024 / 1024;
             summary.videoDurationSec = vidCheck.durationSeconds || scene.durationSeconds;
             summary.status = 'COMPLETED';
-            stateManager.updateScene(n, { status: 'COMPLETED', videoPath: path.relative(projDir, videoPath), completedAt: new Date().toISOString() });
+            stateManager.updateScene(n, { status: 'COMPLETED', videoPath: path.relative(projDir, videoPath), completedAt: new Date().toISOString(), error: undefined });
           } else {
             stateManager.updateScene(n, { status: 'VIDEO_GENERATING' });
             await FlowImageGenerator.verifyNoBillingModals(page);
@@ -331,7 +336,7 @@ export class ScenePipelineRunner {
               state = stateManager.setFlowWorkspaceUrl(vidResult.flowWorkspaceUrl);
             }
 
-            const postVidCheck = MediaValidator.validateVideo(videoPath, scene.durationSeconds, 2.5);
+            const postVidCheck = MediaValidator.validateVideo(videoPath, scene.durationSeconds, DEFAULT_VIDEO_DURATION_TOLERANCE_S);
             if (!postVidCheck.valid) throw new Error(`Generated video validation failed: ${postVidCheck.error}`);
 
             console.log(chalk.bold.green(`✓ Scene ${n} video created & validated (${postVidCheck.durationSeconds?.toFixed(2)}s)`));
@@ -339,7 +344,7 @@ export class ScenePipelineRunner {
             summary.videoSizeMb = postVidCheck.sizeBytes / 1024 / 1024;
             summary.videoDurationSec = postVidCheck.durationSeconds || scene.durationSeconds;
             summary.status = 'COMPLETED';
-            stateManager.updateScene(n, { status: 'COMPLETED', videoPath: path.relative(projDir, videoPath), completedAt: new Date().toISOString() });
+            stateManager.updateScene(n, { status: 'COMPLETED', videoPath: path.relative(projDir, videoPath), completedAt: new Date().toISOString(), error: undefined });
           }
 
           summaries.push(summary);

@@ -30,6 +30,23 @@ film, not disconnected shots. `StoryCompiler.lint()` only checks these fields
 are *present* — making them narratively connect to the neighboring scenes is
 the author's (Claude's) job every time a story is written or edited.
 
+### Everything is authored in plain English
+
+Every human- or model-readable string in `story.json` — `title`, `theme`,
+`synopsis`, each character/location `name` / `role` / `visualSignature` /
+`canonicalDescription` and every `appearance` field, and every scene field
+(`narrativePurpose`, `phase`, `visualDescription`, `camera.*`, `composition.*`,
+the whole `transition` chain, `continuity.*`, `negativeConstraints`,
+`motionPrompt`, `asmr` entries, and `dialogue.text`) — is written in **plain
+English, Latin script only**. No non-Latin script anywhere, and no untranslated
+foreign words: write "grandmother", not an honorific; "low table" / "sliding
+screen doors" / "sunken hearth", not culture-specific loanwords. `id` slugs stay
+ASCII `snake_case` and describe the role (`char_grandmother`,
+`loc_cottage_interior`), not a proper name. The Studio Ghibli look still applies
+— that is the rendering aesthetic baked into `StoryCompiler`
+(`GHIBLI_STYLE_PROMPT_PREFIX` and the master-reference prompt builders), not the
+language the script is written in.
+
 ## Workflow
 
 ```

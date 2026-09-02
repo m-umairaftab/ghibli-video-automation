@@ -53,7 +53,7 @@ export class FlowImageGenerator {
     }
 
     console.log(chalk.yellow('⏳ Checking if on landing page, welcome modal, or creation workspace...'));
-    await page.waitForTimeout(1500);
+    await page.waitForTimeout(2500);
 
     // 1. Dismiss any welcome / onboarding modal if present
     await this.dismissWelcomeModals(page);
@@ -62,43 +62,83 @@ export class FlowImageGenerator {
     if (await FlowClient.isAuthPage(page)) {
       console.log(chalk.yellow('⚠️ Redirected to Google Sign-in for Flow workspace.'));
       await HumanInteraction.waitForUserConfirmation(
-        'Google sign-in required to access Google Flow / AI Test Kitchen.\nPlease log into your Google account in the opened Chrome window and wait until you are redirected back to the Flow workspace.'
+        'Google sign-in required to access Google Flow.\nPlease log into your Google account in the opened Chrome window and wait until you are redirected back to the Flow landing page.'
       );
       await page.waitForLoadState('domcontentloaded').catch(() => {});
       await page.waitForTimeout(4000);
       console.log(chalk.green(`✓ Returned from authentication to URL: ${page.url()}`));
     }
 
-    // 3. If on project picker landing page, open or create a project
-    const newProjectBtn = page.locator(
-      'button:has-text("New project"), button:has-text("Create new"), button:has-text("New Project"), button:has-text("New flow")'
-    ).first();
-
-    if (await newProjectBtn.isVisible().catch(() => false)) {
-      console.log(chalk.yellow('⏳ Entering creation project workspace...'));
-      console.log(chalk.cyan('👉 Clicking "button:has-text(\\"New project\\")" to enter project...'));
-      await newProjectBtn.click();
-      await page.waitForLoadState('domcontentloaded').catch(() => {});
-      try {
-        await page.waitForURL('**/project/*', { timeout: 15000 });
-      } catch (e) {
-        console.log(chalk.yellow('Warning: URL did not change to /project/* in time, continuing...'));
+    // 3. If Flow dropped us straight into a project workspace, and its prompt
+    //    input is present, we're already done.
+    if (page.url().includes('/project/')) {
+      const alreadyInWorkspace = await this.findInputAcrossFrames(page, FLOW_SELECTORS.input.promptTextarea, 8000);
+      if (alreadyInWorkspace) {
+        console.log(chalk.green(`✓ Already in a Flow workspace: ${page.url()}`));
+        return page.url();
       }
-      await page.waitForTimeout(3000);
     }
+
+    // 4. On the Flow landing/projects page, open a fresh project. The app is a
+    //    heavy SPA — a single early visibility check misses the button while it
+    //    is still hydrating, so poll for it (this was the "Could not locate Flow
+    //    prompt input" failure: the check ran before "New project" rendered, the
+    //    code fell through, and generateImage then looked for a prompt box that
+    //    only exists *inside* a project).
+    const newProjectSelector =
+      'button:has-text("New project"), button:has-text("New Project"), button:has-text("Create new"), button:has-text("New flow"), [role="button"]:has-text("New project")';
+    let newProjectBtn: Locator | null = null;
+    const deadline = Date.now() + 30000;
+    while (Date.now() < deadline) {
+      await this.dismissWelcomeModals(page);
+      const candidate = page.locator(newProjectSelector).first();
+      if (await candidate.isVisible().catch(() => false)) {
+        newProjectBtn = candidate;
+        break;
+      }
+      await page.waitForTimeout(1000);
+    }
+
+    if (!newProjectBtn) {
+      throw new Error(
+        `Could not find a "New project" control on the Flow landing page after 30s (URL: ${page.url()}). ` +
+          `The Flow UI has likely changed again — re-run a selector inspection before retrying.`
+      );
+    }
+
+    console.log(chalk.cyan('👉 Clicking "New project" to open a fresh Flow workspace...'));
+    await newProjectBtn.click();
+    await page.waitForLoadState('domcontentloaded').catch(() => {});
+    try {
+      await page.waitForURL('**/project/*', { timeout: 20000 });
+    } catch {
+      console.log(chalk.yellow('Warning: URL did not change to /project/* in time, continuing...'));
+    }
+
+    // 5. Confirm the workspace actually loaded a usable prompt input before
+    //    handing back — fail loudly rather than let a later step guess.
+    const workspaceReady = await this.findInputAcrossFrames(page, FLOW_SELECTORS.input.promptTextarea, 20000);
+    if (!workspaceReady) {
+      throw new Error(
+        `Opened a Flow project (${page.url()}) but no prompt input appeared within 20s — the in-workspace selectors (FLOW_SELECTORS.input.promptTextarea) may be stale.`
+      );
+    }
+    console.log(chalk.green(`✓ Flow workspace ready: ${page.url()}`));
     return page.url();
   }
 
   private static async dismissWelcomeModals(page: Page): Promise<void> {
     for (let attempt = 0; attempt < 6; attempt++) {
       let modalFound = false;
+      // Scoped to actual dialogs/banners — must NOT match the assistant panel's
+      // own "Close" button (that hides the chat we need).
       const dismissSelectors = [
         'button:has-text("Get started with Flow")',
-        'button:has-text("Get started")',
-        'button:has-text("Dismiss")',
-        'button[aria-label*="Dismiss" i]',
-        'button:has(i:has-text("close"))',
-        'button[aria-label*="Close" i]',
+        '[role="dialog"] button:has-text("Get started")',
+        '[role="dialog"] button:has-text("Dismiss")',
+        '[role="dialog"] button[aria-label*="Dismiss" i]',
+        '[role="dialog"] button[aria-label*="Close" i]',
+        '[role="alertdialog"] button[aria-label*="Close" i]',
       ];
       for (const selector of dismissSelectors) {
         try {
@@ -116,6 +156,228 @@ export class FlowImageGenerator {
       }
       if (!modalFound) break;
     }
+  }
+
+  // ---------------------------------------------------------------------
+  // Conversational-Flow primitives — the current Flow drives every generation
+  // through an AI assistant chat that reasons, may ask a follow-up, then drops
+  // results on the canvas.
+  // ---------------------------------------------------------------------
+
+  /**
+   * Prepended to every image prompt so the assistant produces an image directly
+   * instead of a clarifying question, a plan, or an annotated model sheet.
+   */
+  public static readonly IMAGE_GENERATION_DIRECTIVE =
+    '[TASK] Generate exactly one image from the description below and place it on the canvas. ' +
+    'Do NOT ask any clarifying questions. Do NOT reply with a text explanation or a plan. ' +
+    'Do NOT create a document or a model sheet. Do NOT render any text, letters, labels, ' +
+    'captions or watermarks inside the image. Produce the image directly, now.';
+
+  private static readonly NUDGE_MESSAGE =
+    'Generate the image now. Output only the image on the canvas — no questions, no text reply.';
+
+  /** Best-effort: make sure the assistant chat panel is visible. */
+  public static async openAssistantPanel(page: Page): Promise<void> {
+    const inputVisible = await this.findInputAcrossFrames(page, FLOW_SELECTORS.input.promptTextarea, 3000);
+    if (inputVisible) return;
+    for (const selector of FLOW_SELECTORS.chat.panelToggle) {
+      try {
+        const btn = page.locator(selector).first();
+        if (await btn.isVisible().catch(() => false)) {
+          await btn.click().catch(() => {});
+          await page.waitForTimeout(1500);
+          if (await this.findInputAcrossFrames(page, FLOW_SELECTORS.input.promptTextarea, 3000)) return;
+        }
+      } catch {
+        // continue
+      }
+    }
+  }
+
+  private static agentAutoGenConfigured = false;
+
+  /**
+   * Best-effort, ONCE per process: set the composer's "Confirm before
+   * generating" to "Never" so the assistant generates directly instead of
+   * stopping to ask "kick off this generation, costing N credits?" on every
+   * scene/video. Uses the PRO plan's included allowance — NOT a credit purchase;
+   * verifyNoBillingModals still halts on any real paywall. handleAssistantApproval
+   * is the fallback if the toggle can't be found. Reloads the page afterwards so
+   * the settings sub-panel is fully dismissed and the chat composer is clean.
+   */
+  public static async setAgentAutoGenerate(page: Page): Promise<void> {
+    if (this.agentAutoGenConfigured) return;
+    this.agentAutoGenConfigured = true;
+    try {
+      const tune = page.locator('button:has(i:text-is("tune")), button[aria-label*="setting" i]').last();
+      if (!(await tune.isVisible().catch(() => false))) return;
+      await tune.click().catch(() => {});
+      await page.waitForTimeout(1800);
+
+      const never = page.locator('[role="radio"]:has-text("Never"), label:has-text("Never")').first();
+      if (await never.isVisible().catch(() => false)) {
+        const checked = await never.getAttribute('aria-checked').catch(() => null);
+        if (checked !== 'true') {
+          await never.click().catch(() => {});
+          await page.waitForTimeout(700);
+          const save = page.locator('button:has-text("Save")').last();
+          if (await save.isVisible().catch(() => false)) await save.click().catch(() => {});
+          await page.waitForTimeout(1500);
+          console.log(chalk.yellow('⚙️  Flow agent "Confirm before generating" → Never (for unattended runs).'));
+        } else {
+          console.log(chalk.gray('⚙️  Flow agent already set to auto-generate.'));
+        }
+      }
+
+      // Fully reset the view: the settings sub-panel has no reliable close
+      // control, and left open it hides the chat composer.
+      const url = page.url();
+      await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
+      await page.waitForTimeout(6000);
+    } catch {
+      // best effort — handleAssistantApproval covers the confirm prompt otherwise
+    }
+  }
+
+  /** Best-effort: click "New session" so this generation starts context-free. */
+  public static async startFreshSession(page: Page): Promise<void> {
+    for (const selector of FLOW_SELECTORS.chat.newSession) {
+      try {
+        const btn = page.locator(selector).first();
+        if (await btn.isVisible().catch(() => false)) {
+          console.log(chalk.cyan('👉 Starting a fresh assistant session...'));
+          await btn.click().catch(() => {});
+          await page.waitForTimeout(2500);
+          return;
+        }
+      } catch {
+        // continue
+      }
+    }
+    console.log(chalk.gray('(no "New session" control found — continuing in the current session)'));
+  }
+
+  /** Count assistant response blocks currently rendered (for nudge detection). */
+  public static async countAssistantMessages(page: Page): Promise<number> {
+    let max = 0;
+    for (const selector of FLOW_SELECTORS.chat.assistantMessage) {
+      const n = await page.locator(selector).count().catch(() => 0);
+      if (n > max) max = n;
+    }
+    return max;
+  }
+
+  /** Types the prompt into the chat composer and clicks the send button. */
+  public static async sendChatPrompt(page: Page, text: string): Promise<void> {
+    const inputResult = await this.findInputAcrossFrames(page, FLOW_SELECTORS.input.promptTextarea, 25000);
+    if (!inputResult) {
+      throw new Error(`Could not locate the Flow chat composer. Inspected ${page.frames().length} frames at ${page.url()}`);
+    }
+    const { element, frame } = inputResult;
+    await element.click();
+    await element.fill(text);
+    await page.waitForTimeout(600);
+
+    for (const selector of FLOW_SELECTORS.input.generateButton) {
+      try {
+        const btn = frame.locator(selector).first();
+        if ((await btn.isVisible().catch(() => false)) && !(await btn.isDisabled().catch(() => false))) {
+          await btn.click();
+          return;
+        }
+      } catch {
+        // continue
+      }
+    }
+    // Fallback: Enter (chat composers usually submit on Enter, newline on Shift+Enter)
+    await element.press('Enter');
+  }
+
+  /**
+   * Polls until a genuinely-new generated asset appears (id not in `beforeMedia`)
+   * and its count is stable. If the assistant answers with text and produces no
+   * image, sends up to two nudges. Throws on decline or timeout.
+   */
+  public static async waitForNewImageAsset(
+    page: Page,
+    beforeMedia: Map<string, string>,
+    startTime: number,
+    timeout: number
+  ): Promise<string[]> {
+    const baselineMsgs = await this.countAssistantMessages(page);
+    let nudges = 0;
+    let lastNewCount = 0;
+    let stableChecks = 0;
+    let sawBusy = false;
+    let idleSinceMs = Date.now();
+
+    while (Date.now() - startTime < timeout) {
+      await this.verifyNoBillingModals(page);
+      await this.handleAssistantApproval(page);
+
+      for (const selector of FLOW_SELECTORS.chat.declineText) {
+        const el = page.locator(selector).first();
+        if (await el.isVisible().catch(() => false)) {
+          const shown = (await el.innerText().catch(() => '')).replace(/\s+/g, ' ').trim().slice(0, 160);
+          throw new Error(
+            `Google Flow refused this prompt on content-safety grounds: "${shown || selector}". ` +
+              `This is a policy block, not a bug — adjust the prompt/story (e.g. a character that reads as a minor, ` +
+              `or realistic sensitive content) and retry.`
+          );
+        }
+      }
+
+      const nowMedia = await this.collectGeneratedMediaMap(page);
+      const newIds = [...nowMedia.keys()].filter((id) => !beforeMedia.has(id));
+
+      let busy = false;
+      for (const selector of FLOW_SELECTORS.chat.busyIndicator) {
+        if (await page.locator(selector).first().isVisible().catch(() => false)) {
+          busy = true;
+          break;
+        }
+      }
+      if (busy) {
+        sawBusy = true;
+        idleSinceMs = Date.now();
+      }
+
+      if (newIds.length > 0 && !busy) {
+        stableChecks = newIds.length === lastNewCount ? stableChecks + 1 : 0;
+        lastNewCount = newIds.length;
+        if (stableChecks >= 2) {
+          return newIds.map((id) => nowMedia.get(id)!).filter(Boolean);
+        }
+      }
+
+      // Stalled: no image, not busy, and the assistant has posted a new message
+      // (a question / refusal-to-just-do-it). Nudge it.
+      const msgs = await this.countAssistantMessages(page);
+      const stalledMs = Date.now() - idleSinceMs;
+      if (newIds.length === 0 && !busy && msgs > baselineMsgs + nudges && stalledMs > 20000) {
+        if (nudges >= 2) {
+          throw new Error(
+            `The Flow assistant answered with text but produced no image after ${nudges} nudges (${page.url()}).`
+          );
+        }
+        nudges++;
+        console.log(chalk.yellow(`⚠️  Assistant stalled without generating — nudge ${nudges}/2...`));
+        await this.sendChatPrompt(page, FlowImageGenerator.NUDGE_MESSAGE);
+        idleSinceMs = Date.now();
+      }
+
+      await page.waitForTimeout(2500);
+    }
+
+    // Timed out — last look before failing.
+    const finalMedia = await this.collectGeneratedMediaMap(page);
+    const finalNew = [...finalMedia.keys()].filter((id) => !beforeMedia.has(id));
+    if (finalNew.length > 0) return finalNew.map((id) => finalMedia.get(id)!).filter(Boolean);
+    throw new Error(
+      `No new generated image asset appeared after ${timeout / 1000}s at ${page.url()}` +
+        `${sawBusy ? ' (generation started but never surfaced an asset)' : ' (assistant may have only replied with text)'}.`
+    );
   }
 
   /**
@@ -159,56 +421,86 @@ export class FlowImageGenerator {
   }
 
   /**
-   * Attaches one or more master reference images to Google Flow's current generation session.
+   * Attaches reference/source images into the chat composer via the "+" media
+   * picker: open it, upload the files, then "Add to Prompt". Used for scene
+   * keyframe master references and for the image-to-video source frame.
    */
   public static async attachReferenceImages(page: Page, referenceImagePaths: string[]): Promise<void> {
     const validPaths = referenceImagePaths.filter((p) => fs.existsSync(p)).map((p) => path.resolve(p));
     if (validPaths.length === 0) return;
 
-    console.log(chalk.cyan(`\n🖼️  Attaching ${validPaths.length} visual continuity reference image(s)...`));
+    console.log(chalk.cyan(`\n🖼️  Attaching ${validPaths.length} image(s) to the prompt...`));
     for (const p of validPaths) {
-      const stats = fs.statSync(p);
-      console.log(chalk.gray(`  - Reference: ${path.basename(p)} (${(stats.size / 1024).toFixed(1)} KB)`));
+      console.log(chalk.gray(`  - ${path.basename(p)} (${(fs.statSync(p).size / 1024).toFixed(1)} KB)`));
     }
 
-    // Direct input[type="file"]
+    // 1. Open the "+" media picker next to the composer.
+    const addSelectors = [
+      'button:has(i:text-is("add_2"))',
+      'button:has(i:text-is("add"))',
+      'button[aria-label*="add media" i]',
+      'button[aria-label*="attach" i]',
+    ];
+    let opened = false;
+    for (const selector of addSelectors) {
+      const btn = page.locator(selector).first();
+      if (await btn.isVisible().catch(() => false)) {
+        await btn.click().catch(() => {});
+        await page.waitForTimeout(1500);
+        opened = true;
+        break;
+      }
+    }
+
+    // 2. Feed the files. The picker exposes a hidden <input type=file accept=image/*>;
+    //    a "Upload media" affordance opens a native chooser as a fallback.
+    let filesSet = false;
     const fileInput = page.locator('input[type="file"]').first();
     if ((await fileInput.count().catch(() => 0)) > 0) {
       try {
         await fileInput.setInputFiles(validPaths);
-        console.log(chalk.green(`✓ Attached ${validPaths.length} reference file(s) via file input.`));
-        await page.waitForTimeout(3500); // Allow thumbnail previews to render fully
-        return;
+        filesSet = true;
       } catch {
-        // continue
+        // fall through to the chooser
       }
     }
-
-    // Add Media menu
-    const addMediaBtn = page.locator('button:has-text("Add Media"), [aria-label*="Add Media" i]').first();
-    if (await addMediaBtn.isVisible().catch(() => false)) {
-      try {
-        await addMediaBtn.click().catch(() => {});
-        await page.waitForTimeout(1000);
-        const uploadMenuItem = page.locator('button:has-text("Upload media"), div[role="menuitem"]:has-text("Upload media"), text="Upload media"').first();
-        if (await uploadMenuItem.isVisible().catch(() => false)) {
-          const [fileChooser] = await Promise.all([
-            page.waitForEvent('filechooser', { timeout: 5000 }),
-            uploadMenuItem.click().catch(() => {}),
+    if (!filesSet) {
+      const uploadBtn = page.locator('button:has-text("Upload media"), [role="menuitem"]:has-text("Upload media"), text="Upload media"').first();
+      if (await uploadBtn.isVisible().catch(() => false)) {
+        try {
+          const [chooser] = await Promise.all([
+            page.waitForEvent('filechooser', { timeout: 6000 }),
+            uploadBtn.click().catch(() => {}),
           ]);
-          if (fileChooser) {
-            await fileChooser.setFiles(validPaths);
-            console.log(chalk.green(`✓ Attached ${validPaths.length} reference file(s) via "Upload media" file chooser.`));
-            await page.waitForTimeout(3500);
+          if (chooser) {
+            await chooser.setFiles(validPaths);
+            filesSet = true;
           }
+        } catch {
+          // continue
         }
-      } catch {
-        // continue
       }
     }
 
-    await page.keyboard.press('Escape').catch(() => {});
-    await page.waitForTimeout(1000);
+    if (!filesSet) {
+      console.log(chalk.yellow('⚠️  Could not attach reference images (no file input / upload control found).'));
+      await page.keyboard.press('Escape').catch(() => {});
+      return;
+    }
+
+    // 3. Let the upload settle, then confirm with "Add to Prompt".
+    await page.waitForTimeout(4000);
+    const addToPrompt = page
+      .locator('button:has-text("Add to Prompt"), button:has-text("Add to prompt"), button:has-text("Insert")')
+      .first();
+    if (await addToPrompt.isVisible().catch(() => false)) {
+      await addToPrompt.click().catch(() => {});
+      await page.waitForTimeout(2000);
+    } else {
+      await page.keyboard.press('Escape').catch(() => {});
+    }
+    console.log(chalk.green(`✓ ${validPaths.length} image(s) attached to the prompt.`));
+    await page.waitForTimeout(1500);
   }
 
   /**
@@ -230,10 +522,15 @@ export class FlowImageGenerator {
     // 2. Credit & Paywall Pre-Flight Check
     await this.verifyNoBillingModals(page);
 
-    // 3. Ensure model is set for Image generation
-    await this.switchModelToImage(page);
+    // 3. One-time: make the agent auto-generate (reloads the page). Then open
+    //    the assistant panel and start a FRESH session so no prior conversation
+    //    context ("I already made X — want Y next?") derails this generation.
+    await this.setAgentAutoGenerate(page);
+    await this.openAssistantPanel(page);
+    await this.startFreshSession(page);
+    await this.verifyNoBillingModals(page);
 
-    // 4. Attach Reference Images if provided
+    // 4. Attach reference images (scenes only) into the chat composer.
     if (options.referenceImagePaths && options.referenceImagePaths.length > 0) {
       await this.attachReferenceImages(page, options.referenceImagePaths);
     }
@@ -246,125 +543,31 @@ export class FlowImageGenerator {
     // Also include hashes of previous scene keyframes if they exist in the project
     const scenesDir = path.dirname(path.dirname(options.outputPath));
     if (fs.existsSync(scenesDir)) {
-      const sceneFolders = fs.readdirSync(scenesDir).filter(f => f.startsWith('scene-'));
+      const sceneFolders = fs.readdirSync(scenesDir).filter((f) => f.startsWith('scene-'));
       for (const folder of sceneFolders) {
         const prevImagePath = path.join(scenesDir, folder, 'image.png');
         if (fs.existsSync(prevImagePath) && prevImagePath !== options.outputPath) {
           const h = this.getHash(prevImagePath);
-          if (h && !refHashes.includes(h)) {
-            refHashes.push(h);
-          }
+          if (h && !refHashes.includes(h)) refHashes.push(h);
         }
       }
     }
 
-    // 5. Locate prompt input across all frames
-    console.log(chalk.yellow('⏳ Locating prompt input field...'));
-    const inputResult = await this.findInputAcrossFrames(page, FLOW_SELECTORS.input.promptTextarea, 25000);
+    // 5. Baseline generated media, then send the prompt as an imperative
+    //    instruction the assistant can't turn into a question or a document.
+    const beforeMedia = await this.collectGeneratedMediaMap(page);
+    console.log(
+      chalk.gray(`Diagnostics - Generation start: ${new Date(startTime).toISOString()}, baseline assets: ${beforeMedia.size}`)
+    );
 
-    if (!inputResult) {
-      console.error(chalk.red('❌ Could not locate Flow prompt input textarea.'));
-      throw new Error(
-        `Could not locate Flow prompt input. Inspected ${page.frames().length} frames at URL: ${page.url()}`
-      );
-    }
+    const wrapped = `${FlowImageGenerator.IMAGE_GENERATION_DIRECTIVE}\n\n[IMAGE DESCRIPTION]\n${prompt}`;
+    await this.sendChatPrompt(page, wrapped);
+    console.log(chalk.green('✓ Prompt sent to the Flow assistant.'));
 
-    const { element: inputElement, frame } = inputResult;
-    console.log(chalk.green('✓ Prompt input element located. Filling prompt...'));
-
-    await inputElement.click();
-    await inputElement.fill(prompt);
-    console.log(chalk.green('✓ Prompt filled successfully.'));
-
-    // Record baseline of all existing image sources AFTER references are attached
-    await page.waitForTimeout(1500);
-    const initialImageSrcs = await this.collectVisibleImageSrcs(page);
-    console.log(chalk.gray(`Diagnostics - Generation start time: ${new Date(startTime).toISOString()}`));
-    console.log(chalk.gray(`Diagnostics - Baseline existing images in workspace: ${initialImageSrcs.length}`));
-    const imageCardsSelector = 'div[role="img"], div:has(> img[src*="googleusercontent"]), div:has(> img[src*="/fx/api/trpc/media"]), div[class*="card" i]:has(img)';
-    const initialCardCount = await page.locator(imageCardsSelector).count().catch(() => 0);
-    console.log(chalk.gray(`Diagnostics - Baseline existing image cards: ${initialCardCount}`));
-
-    // 6. Submit generation request
-    console.log(chalk.yellow('⏳ Submitting generation request via prompt bar submit button...'));
-    await this.submitPrompt(inputElement, frame);
-    console.log(chalk.green('✓ Generation submitted successfully!'));
-
-    // 7. Wait for generation active state (Stop button or loading indicator)
-    console.log(chalk.yellow(`⏳ Monitoring image generation lifecycle (timeout: ${timeout / 1000}s)...`));
-    let renderActive = false;
-    const pollInterval = 2000;
-
-    const stopButtonSelector = 'button:has(i:has-text("stop")), button[aria-label*="Stop" i], button:has(i:has-text("progress_activity"))';
-
-    while (Date.now() - startTime < timeout) {
-      await this.verifyNoBillingModals(page);
-      await this.handleAssistantApproval(page);
-
-      const isStopVisible = await page.locator(stopButtonSelector).first().isVisible().catch(() => false);
-      const isProgressVisible = await page.locator('[aria-busy="true"], [role="progressbar"]').first().isVisible().catch(() => false);
-
-      if (isStopVisible || isProgressVisible) {
-        renderActive = true;
-      }
-
-      if (renderActive && !isStopVisible && !isProgressVisible) {
-        console.log(chalk.bold.green(`✓ Generation lifecycle complete! Render active state finished.`));
-        await page.waitForTimeout(2000); // Let DOM settle
-        
-        // Detect policy violations or errors
-        const errorText = await page.locator('text="Failed"').isVisible().catch(() => false);
-        const policyError = await page.locator('text="violate our policies"').isVisible().catch(() => false);
-        if (errorText || policyError) {
-          throw new Error("Google Flow generation failed (possible policy violation or server error).");
-        }
-        
-        break; // Stop polling and proceed to extraction validation
-      }
-
-      await page.waitForTimeout(pollInterval);
-    }
-
-    // 8. Focus completed image card on canvas and extract candidates
-    await page.keyboard.press('Escape').catch(() => {});
-    await page.waitForTimeout(1000);
-
-    const imageCards = page.locator(imageCardsSelector);
-    const finalCardCount = await imageCards.count().catch(() => 0);
-    console.log(chalk.cyan(`👉 Post-generation: ${finalCardCount} image cards on canvas (Baseline was ${initialCardCount})`));
-
-    let candidateSrcs: string[] = [];
-    
-    // Prefer the last image cards (the newest assistant response container)
-    if (finalCardCount > 0) {
-      for (let i = finalCardCount - 1; i >= Math.max(0, finalCardCount - 4); i--) {
-        const cardSrc = await imageCards.nth(i).locator('img').first().getAttribute('src').catch(() => '');
-        if (cardSrc && 
-            !candidateSrcs.includes(cardSrc) && 
-            !initialImageSrcs.includes(cardSrc) &&
-            !cardSrc.includes('avatar') &&
-            !cardSrc.includes('icon')) {
-          candidateSrcs.push(cardSrc);
-        }
-      }
-    }
-
-    if (candidateSrcs.length === 0) {
-      const finalImages = await this.collectVisibleImageSrcs(page);
-      const fallbackSrcs = finalImages.filter(
-        (src) =>
-          !initialImageSrcs.includes(src) &&
-          !src.includes('avatar') &&
-          !src.includes('profile') &&
-          !src.includes('icon') &&
-          !src.includes('data:image/svg')
-      );
-      candidateSrcs.push(...fallbackSrcs);
-    }
-
-    if (candidateSrcs.length === 0) {
-      throw new Error(`Image generation timed out after ${timeout / 1000}s without detecting a newly rendered asset.`);
-    }
+    // 6. Wait for a genuinely-new asset; nudge the assistant if it stalls.
+    console.log(chalk.yellow(`⏳ Waiting for the generated image (timeout: ${timeout / 1000}s)...`));
+    const candidateSrcs = await this.waitForNewImageAsset(page, beforeMedia, startTime, timeout);
+    console.log(chalk.cyan(`👉 ${candidateSrcs.length} new generated asset(s).`));
 
     // 9. Semantic identity tracking & validation (Hash checks)
     let selectedSrc = '';
@@ -404,30 +607,60 @@ export class FlowImageGenerator {
     return { imagePath: options.outputPath, flowWorkspaceUrl };
   }
 
+  /**
+   * The assistant asks "kick off this generation, costing N credits?" with
+   * Approve / "Approve, do not ask again" / Reject rows (the "Confirm before
+   * generating" setting is normally forced to Never by setAgentAutoGenerate, but
+   * a stray prompt still slips through occasionally). Click the NEWEST such
+   * prompt — older, already-resolved ones linger in the transcript and clicking
+   * those is a no-op — and strongly prefer "do not ask again" so it stops for
+   * the rest of the run. The rows aren't <button>s, so match on text and click
+   * the nearest clickable ancestor. Returns true if it clicked something.
+   */
   public static async handleAssistantApproval(page: Page): Promise<boolean> {
-    const approveLocators = [
-      page.getByText('Approve, do not ask again', { exact: false }),
-      page.getByText('Approve', { exact: false }),
-      page.locator('button:has-text("Approve")'),
-      page.locator('[role="button"]:has-text("Approve")'),
-      page.locator('div:has-text("Approve")'),
+    const byText = [
+      page.getByText('Approve, do not ask again', { exact: true }),
+      page.getByText(/^approve,?\s*don'?t ask again$/i),
+      page.getByText('Approve', { exact: true }),
+      page.getByText('Confirm', { exact: true }),
     ];
 
-    for (const loc of approveLocators) {
-      try {
-        const count = await loc.count().catch(() => 0);
-        for (let i = 0; i < count; i++) {
-          const el = loc.nth(i);
-          if (await el.isVisible().catch(() => false)) {
-            console.log(chalk.bold.green('👉 Clicking "Approve" button in Flow Assistant...'));
-            await el.click({ force: true }).catch(() => {});
-            await page.waitForTimeout(1500);
-            return true;
-          }
-        }
-      } catch {
-        // continue
+    for (const loc of byText) {
+      const n = await loc.count().catch(() => 0);
+      if (n === 0) continue;
+      const el = loc.last();
+      if (!(await el.isVisible().catch(() => false))) continue;
+
+      const label = (await el.innerText().catch(() => 'confirm')).replace(/\s+/g, ' ').trim();
+      console.log(chalk.bold.green(`👉 Approving generation ("${label}")...`));
+      await el.scrollIntoViewIfNeeded().catch(() => {});
+      // The label sits inside a clickable row/menuitem — click that, not the span.
+      const handle = await el.elementHandle().catch(() => null);
+      if (handle) {
+        await page
+          .evaluate((node) => {
+            const box = (node as HTMLElement).closest(
+              'button,[role="button"],[role="menuitem"],[role="menuitemradio"],li,[data-testid]'
+            ) as HTMLElement | null;
+            (box || (node as HTMLElement)).click();
+          }, handle)
+          .catch(() => {});
+      } else {
+        await el.click().catch(() => {});
       }
+      await page.waitForTimeout(1300);
+
+      // If the "costing N credits" prompt is still up, fall back to a plain click.
+      const stillAsking = await page
+        .locator('text=/costing \\d+ credits|kick off this|would you like me to generate/i')
+        .last()
+        .isVisible()
+        .catch(() => false);
+      if (stillAsking) {
+        await el.click({ force: true }).catch(() => {});
+        await page.waitForTimeout(1200);
+      }
+      return true;
     }
     return false;
   }
@@ -451,6 +684,43 @@ export class FlowImageGenerator {
     await inputElement.press('Enter');
     await frame.page().waitForTimeout(300);
     await inputElement.press('Meta+Enter');
+  }
+
+  /**
+   * Maps every rendered generated-media asset id -> its <img> src, across all
+   * frames. The id is the stable `name=<uuid>` in Flow's media redirect URL
+   * (…/api/trpc/media.getMediaUrlRedirect?name=<uuid>); googleusercontent
+   * lightbox URLs are keyed by their own path as a fallback. Used to diff the
+   * canvas before/after a generation so only genuinely-new assets are picked.
+   */
+  public static async collectGeneratedMediaMap(page: Page): Promise<Map<string, string>> {
+    const map = new Map<string, string>();
+    for (const frame of page.frames()) {
+      let srcs: string[] = [];
+      try {
+        srcs = await frame.$$eval('img, video, source', (els) =>
+          els.flatMap((e) => {
+            const m = e as HTMLImageElement & HTMLVideoElement & HTMLSourceElement;
+            return [m.currentSrc, m.src, m.poster].filter(Boolean) as string[];
+          })
+        );
+      } catch {
+        // frame detached mid-scan — ignore
+      }
+      for (const src of srcs) {
+        if (!src) continue;
+        const nameMatch = src.match(/[?&]name=([0-9a-fA-F-]{16,})/);
+        if (nameMatch) {
+          if (!map.has(nameMatch[1])) map.set(nameMatch[1], src);
+          continue;
+        }
+        if (src.includes('googleusercontent.com/') && !src.includes('=s32') && !src.includes('avatar')) {
+          const key = src.split('=')[0];
+          if (!map.has(key)) map.set(key, src);
+        }
+      }
+    }
+    return map;
   }
 
   public static async collectVisibleImageSrcs(page: Page): Promise<string[]> {

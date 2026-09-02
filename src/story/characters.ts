@@ -82,12 +82,13 @@ export class CharacterRegistry {
 
     return [
       GHIBLI_STYLE_PROMPT_PREFIX,
-      `MASTER CHARACTER MODEL SHEET & VISUAL IDENTITY REFERENCE:`,
+      `MASTER CHARACTER VISUAL IDENTITY REFERENCE:`,
       `CHARACTER IDENTITY: ${char.name} (${char.role})`,
       `CANONICAL APPEARANCE & WARDROBE: ${canonicalDesc}`,
-      `COMPOSITION & FRAMING: Single character model sheet showing full-body and medium portrait angle centered against a completely plain, neutral light-cream studio background. Absolutely zero other characters. No complex outdoor or indoor background scenery. Pure clean character turnaround model sheet.`,
+      `COMPOSITION & FRAMING: An unlabeled character turnaround — the same character shown as a full-body front view, a full-body side or back view, and a medium head-and-shoulders portrait, evenly spaced against a completely plain, neutral light-cream studio background. Absolutely zero other characters and no background scenery.`,
       `LIGHTING & ANIME CEL STYLE: Soft even studio lighting, crystal clear hand-drawn anime cel linework, authentic Studio Ghibli character design.`,
       `STRICT CHARACTER IDENTITY LOCK: Exact facial proportions, exact hairstyle, exact skin tone, exact clothing layers, fabrics and colors, exact body build and age. Master reference anchor for character consistency across all scenes.`,
+      `NO TEXT OR ANNOTATIONS: Do not render any text, letters, words, numbers, labels, captions, call-outs, arrows, titles, headings, watermarks, logos or signatures anywhere in the image. Absolutely no Japanese, Chinese, Korean or other non-Latin characters. The image is pure character artwork only — an unlabeled turnaround, never an annotated diagram or model sheet.`,
     ].join('\n\n');
   }
 }
