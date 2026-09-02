@@ -272,8 +272,14 @@ export class FlowImageGenerator {
       await this.handleAssistantApproval(page);
 
       for (const selector of FLOW_SELECTORS.chat.declineText) {
-        if (await page.locator(selector).first().isVisible().catch(() => false)) {
-          throw new Error(`Google Flow declined the generation (policy / safety response): "${selector}"`);
+        const el = page.locator(selector).first();
+        if (await el.isVisible().catch(() => false)) {
+          const shown = (await el.innerText().catch(() => '')).replace(/\s+/g, ' ').trim().slice(0, 160);
+          throw new Error(
+            `Google Flow refused this prompt on content-safety grounds: "${shown || selector}". ` +
+              `This is a policy block, not a bug — adjust the prompt/story (e.g. a character that reads as a minor, ` +
+              `or realistic sensitive content) and retry.`
+          );
         }
       }
 

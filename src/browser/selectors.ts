@@ -114,11 +114,12 @@ export const FLOW_SELECTORS = {
       '[class*="agent" i][class*="message" i]',
     ],
     declineText: [
-      'text=/violate/i',
+      'text=/might violate our policies/i',
+      'text=/violat(e|es|ing) (our|the) (content )?polic/i',
       "text=/can't help with that/i",
       "text=/couldn't generate/i",
       'text=/unable to generate/i',
-      'text=/against .* polic(y|ies)/i',
+      'text=/请尝试其他提示|生成内容可能违反/',
     ],
     busyIndicator: [
       'button:has(i:text-is("stop"))',
