@@ -64,28 +64,70 @@ export const FLOW_SELECTORS = {
       'div[contenteditable="true"]',
       '[role="textbox"]',
       'textarea[placeholder*="prompt" i]',
+      'textarea[placeholder*="create" i]',
       'textarea[placeholder*="describe" i]',
       'textarea[placeholder*="imagine" i]',
       'textarea',
     ],
+    // The chat "send" control. In the new conversational Flow this is a small
+    // round button at the far right of the prompt bar whose icon ligature is
+    // exactly "arrow_forward" (NOT "arrow_forward_ios", which is the assistant
+    // "Show thinking" expander — matching that one silently no-ops the submit).
     generateButton: [
+      'button[aria-label="Create" i]:has(i)',
+      'button:has(i:text-is("arrow_forward"))',
+      'button:has(i:text-is("send"))',
       'button[aria-label*="submit" i]',
-      'button[aria-label*="send" i]',
-      'button[aria-label*="generate" i]',
-      'button[aria-label*="run" i]',
-      'button:has(i:has-text("arrow_forward"))',
-      'button:has(i:has-text("send"))',
-      'button:has(svg)',
-      'button:has-text("Generate")',
-      'button:has-text("Create")',
-      'button[type="submit"]',
+      'button[aria-label*="send message" i]',
+      'form button[type="submit"]',
     ],
     attachMediaButton: [
       'button[aria-label*="Add media" i]',
       'button[aria-label*="Attach" i]',
-      'button:has(i:has-text("add"))',
+      'button:has(i:text-is("add"))',
+      'button:has(i:text-is("add_2"))',
       'button:has-text("+")',
       'input[type="file"]',
+    ],
+  },
+
+  // Conversational assistant panel (the new Flow). Each generation is a chat
+  // message; the assistant reasons, may ask a follow-up, then drops results on
+  // the canvas. We start a fresh session per generation for context isolation.
+  chat: {
+    panelToggle: [
+      'button[aria-label*="assistant" i]',
+      'button[aria-label*="chat" i]',
+      'button:has(i:text-is("spark"))',
+      'button:has(i:text-is("apps_spark_2"))',
+    ],
+    newSession: [
+      'button:has-text("New session")',
+      'button[aria-label*="New session" i]',
+      'button:has(i:text-is("edit_square"))',
+      'button:has-text("New chat")',
+    ],
+    assistantMessage: [
+      '[data-testid*="assistant" i]',
+      '[class*="assistant" i]',
+      '[class*="model-response" i]',
+      '[class*="agent" i][class*="message" i]',
+    ],
+    declineText: [
+      'text=/violate/i',
+      "text=/can't help with that/i",
+      "text=/couldn't generate/i",
+      'text=/unable to generate/i',
+      'text=/against .* polic(y|ies)/i',
+    ],
+    busyIndicator: [
+      'button:has(i:text-is("stop"))',
+      'button[aria-label*="Stop" i]',
+      'button:has(i:text-is("progress_activity"))',
+      '[aria-busy="true"]',
+      '[role="progressbar"]',
+      'text=/generating/i',
+      'text=/creating your/i',
     ],
   },
 

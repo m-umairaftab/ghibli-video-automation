@@ -130,13 +130,15 @@ export class FlowImageGenerator {
   private static async dismissWelcomeModals(page: Page): Promise<void> {
     for (let attempt = 0; attempt < 6; attempt++) {
       let modalFound = false;
+      // Scoped to actual dialogs/banners — must NOT match the assistant panel's
+      // own "Close" button (that hides the chat we need).
       const dismissSelectors = [
         'button:has-text("Get started with Flow")',
-        'button:has-text("Get started")',
-        'button:has-text("Dismiss")',
-        'button[aria-label*="Dismiss" i]',
-        'button:has(i:has-text("close"))',
-        'button[aria-label*="Close" i]',
+        '[role="dialog"] button:has-text("Get started")',
+        '[role="dialog"] button:has-text("Dismiss")',
+        '[role="dialog"] button[aria-label*="Dismiss" i]',
+        '[role="dialog"] button[aria-label*="Close" i]',
+        '[role="alertdialog"] button[aria-label*="Close" i]',
       ];
       for (const selector of dismissSelectors) {
         try {
@@ -154,6 +156,177 @@ export class FlowImageGenerator {
       }
       if (!modalFound) break;
     }
+  }
+
+  // ---------------------------------------------------------------------
+  // Conversational-Flow primitives — the current Flow drives every generation
+  // through an AI assistant chat that reasons, may ask a follow-up, then drops
+  // results on the canvas.
+  // ---------------------------------------------------------------------
+
+  /**
+   * Prepended to every image prompt so the assistant produces an image directly
+   * instead of a clarifying question, a plan, or an annotated model sheet.
+   */
+  public static readonly IMAGE_GENERATION_DIRECTIVE =
+    '[TASK] Generate exactly one image from the description below and place it on the canvas. ' +
+    'Do NOT ask any clarifying questions. Do NOT reply with a text explanation or a plan. ' +
+    'Do NOT create a document or a model sheet. Do NOT render any text, letters, labels, ' +
+    'captions or watermarks inside the image. Produce the image directly, now.';
+
+  private static readonly NUDGE_MESSAGE =
+    'Generate the image now. Output only the image on the canvas — no questions, no text reply.';
+
+  /** Best-effort: make sure the assistant chat panel is visible. */
+  public static async openAssistantPanel(page: Page): Promise<void> {
+    const inputVisible = await this.findInputAcrossFrames(page, FLOW_SELECTORS.input.promptTextarea, 3000);
+    if (inputVisible) return;
+    for (const selector of FLOW_SELECTORS.chat.panelToggle) {
+      try {
+        const btn = page.locator(selector).first();
+        if (await btn.isVisible().catch(() => false)) {
+          await btn.click().catch(() => {});
+          await page.waitForTimeout(1500);
+          if (await this.findInputAcrossFrames(page, FLOW_SELECTORS.input.promptTextarea, 3000)) return;
+        }
+      } catch {
+        // continue
+      }
+    }
+  }
+
+  /** Best-effort: click "New session" so this generation starts context-free. */
+  public static async startFreshSession(page: Page): Promise<void> {
+    for (const selector of FLOW_SELECTORS.chat.newSession) {
+      try {
+        const btn = page.locator(selector).first();
+        if (await btn.isVisible().catch(() => false)) {
+          console.log(chalk.cyan('👉 Starting a fresh assistant session...'));
+          await btn.click().catch(() => {});
+          await page.waitForTimeout(2500);
+          return;
+        }
+      } catch {
+        // continue
+      }
+    }
+    console.log(chalk.gray('(no "New session" control found — continuing in the current session)'));
+  }
+
+  /** Count assistant response blocks currently rendered (for nudge detection). */
+  public static async countAssistantMessages(page: Page): Promise<number> {
+    let max = 0;
+    for (const selector of FLOW_SELECTORS.chat.assistantMessage) {
+      const n = await page.locator(selector).count().catch(() => 0);
+      if (n > max) max = n;
+    }
+    return max;
+  }
+
+  /** Types the prompt into the chat composer and clicks the send button. */
+  public static async sendChatPrompt(page: Page, text: string): Promise<void> {
+    const inputResult = await this.findInputAcrossFrames(page, FLOW_SELECTORS.input.promptTextarea, 25000);
+    if (!inputResult) {
+      throw new Error(`Could not locate the Flow chat composer. Inspected ${page.frames().length} frames at ${page.url()}`);
+    }
+    const { element, frame } = inputResult;
+    await element.click();
+    await element.fill(text);
+    await page.waitForTimeout(600);
+
+    for (const selector of FLOW_SELECTORS.input.generateButton) {
+      try {
+        const btn = frame.locator(selector).first();
+        if ((await btn.isVisible().catch(() => false)) && !(await btn.isDisabled().catch(() => false))) {
+          await btn.click();
+          return;
+        }
+      } catch {
+        // continue
+      }
+    }
+    // Fallback: Enter (chat composers usually submit on Enter, newline on Shift+Enter)
+    await element.press('Enter');
+  }
+
+  /**
+   * Polls until a genuinely-new generated asset appears (id not in `beforeMedia`)
+   * and its count is stable. If the assistant answers with text and produces no
+   * image, sends up to two nudges. Throws on decline or timeout.
+   */
+  public static async waitForNewImageAsset(
+    page: Page,
+    beforeMedia: Map<string, string>,
+    startTime: number,
+    timeout: number
+  ): Promise<string[]> {
+    const baselineMsgs = await this.countAssistantMessages(page);
+    let nudges = 0;
+    let lastNewCount = 0;
+    let stableChecks = 0;
+    let sawBusy = false;
+    let idleSinceMs = Date.now();
+
+    while (Date.now() - startTime < timeout) {
+      await this.verifyNoBillingModals(page);
+      await this.handleAssistantApproval(page);
+
+      for (const selector of FLOW_SELECTORS.chat.declineText) {
+        if (await page.locator(selector).first().isVisible().catch(() => false)) {
+          throw new Error(`Google Flow declined the generation (policy / safety response): "${selector}"`);
+        }
+      }
+
+      const nowMedia = await this.collectGeneratedMediaMap(page);
+      const newIds = [...nowMedia.keys()].filter((id) => !beforeMedia.has(id));
+
+      let busy = false;
+      for (const selector of FLOW_SELECTORS.chat.busyIndicator) {
+        if (await page.locator(selector).first().isVisible().catch(() => false)) {
+          busy = true;
+          break;
+        }
+      }
+      if (busy) {
+        sawBusy = true;
+        idleSinceMs = Date.now();
+      }
+
+      if (newIds.length > 0 && !busy) {
+        stableChecks = newIds.length === lastNewCount ? stableChecks + 1 : 0;
+        lastNewCount = newIds.length;
+        if (stableChecks >= 2) {
+          return newIds.map((id) => nowMedia.get(id)!).filter(Boolean);
+        }
+      }
+
+      // Stalled: no image, not busy, and the assistant has posted a new message
+      // (a question / refusal-to-just-do-it). Nudge it.
+      const msgs = await this.countAssistantMessages(page);
+      const stalledMs = Date.now() - idleSinceMs;
+      if (newIds.length === 0 && !busy && msgs > baselineMsgs + nudges && stalledMs > 20000) {
+        if (nudges >= 2) {
+          throw new Error(
+            `The Flow assistant answered with text but produced no image after ${nudges} nudges (${page.url()}).`
+          );
+        }
+        nudges++;
+        console.log(chalk.yellow(`⚠️  Assistant stalled without generating — nudge ${nudges}/2...`));
+        await this.sendChatPrompt(page, FlowImageGenerator.NUDGE_MESSAGE);
+        idleSinceMs = Date.now();
+      }
+
+      await page.waitForTimeout(2500);
+    }
+
+    // Timed out — last look before failing.
+    const finalMedia = await this.collectGeneratedMediaMap(page);
+    const finalNew = [...finalMedia.keys()].filter((id) => !beforeMedia.has(id));
+    if (finalNew.length > 0) return finalNew.map((id) => finalMedia.get(id)!).filter(Boolean);
+    throw new Error(
+      `No new generated image asset appeared after ${timeout / 1000}s at ${page.url()}` +
+        `${sawBusy ? ' (generation started but never surfaced an asset)' : ' (assistant may have only replied with text)'}.`
+    );
   }
 
   /**
@@ -268,10 +441,14 @@ export class FlowImageGenerator {
     // 2. Credit & Paywall Pre-Flight Check
     await this.verifyNoBillingModals(page);
 
-    // 3. Ensure model is set for Image generation
-    await this.switchModelToImage(page);
+    // 3. Open the assistant panel and start a FRESH session, so no prior
+    //    conversation context ("I already made X — want Y next?") derails this
+    //    generation into a text reply instead of an image.
+    await this.openAssistantPanel(page);
+    await this.startFreshSession(page);
+    await this.verifyNoBillingModals(page);
 
-    // 4. Attach Reference Images if provided
+    // 4. Attach reference images (scenes only) into the chat composer.
     if (options.referenceImagePaths && options.referenceImagePaths.length > 0) {
       await this.attachReferenceImages(page, options.referenceImagePaths);
     }
@@ -284,105 +461,31 @@ export class FlowImageGenerator {
     // Also include hashes of previous scene keyframes if they exist in the project
     const scenesDir = path.dirname(path.dirname(options.outputPath));
     if (fs.existsSync(scenesDir)) {
-      const sceneFolders = fs.readdirSync(scenesDir).filter(f => f.startsWith('scene-'));
+      const sceneFolders = fs.readdirSync(scenesDir).filter((f) => f.startsWith('scene-'));
       for (const folder of sceneFolders) {
         const prevImagePath = path.join(scenesDir, folder, 'image.png');
         if (fs.existsSync(prevImagePath) && prevImagePath !== options.outputPath) {
           const h = this.getHash(prevImagePath);
-          if (h && !refHashes.includes(h)) {
-            refHashes.push(h);
-          }
+          if (h && !refHashes.includes(h)) refHashes.push(h);
         }
       }
     }
 
-    // 5. Locate prompt input across all frames
-    console.log(chalk.yellow('⏳ Locating prompt input field...'));
-    const inputResult = await this.findInputAcrossFrames(page, FLOW_SELECTORS.input.promptTextarea, 25000);
-
-    if (!inputResult) {
-      console.error(chalk.red('❌ Could not locate Flow prompt input textarea.'));
-      throw new Error(
-        `Could not locate Flow prompt input. Inspected ${page.frames().length} frames at URL: ${page.url()}`
-      );
-    }
-
-    const { element: inputElement, frame } = inputResult;
-    console.log(chalk.green('✓ Prompt input element located. Filling prompt...'));
-
-    await inputElement.click();
-    await inputElement.fill(prompt);
-    console.log(chalk.green('✓ Prompt filled successfully.'));
-
-    // Baseline the set of already-rendered generated-media assets. Flow's canvas
-    // accumulates every generation in the project (plus a history strip in the
-    // assistant panel), so "newest card on canvas" heuristics grab stale images.
-    // Every generated asset carries a stable id in its URL
-    // (…/media.getMediaUrlRedirect?name=<uuid>); diffing that set before/after
-    // submit is the only reliable "what did THIS prompt just produce".
-    await page.waitForTimeout(1500);
+    // 5. Baseline generated media, then send the prompt as an imperative
+    //    instruction the assistant can't turn into a question or a document.
     const beforeMedia = await this.collectGeneratedMediaMap(page);
-    console.log(chalk.gray(`Diagnostics - Generation start time: ${new Date(startTime).toISOString()}`));
-    console.log(chalk.gray(`Diagnostics - Baseline generated-media assets in workspace: ${beforeMedia.size}`));
-
-    // 6. Submit generation request
-    console.log(chalk.yellow('⏳ Submitting generation request...'));
-    await this.submitPrompt(inputElement, frame);
-    console.log(chalk.green('✓ Generation submitted successfully!'));
-
-    // 7. Wait for a NEW asset to appear and its count to settle.
-    console.log(chalk.yellow(`⏳ Waiting for the generated image(s) (timeout: ${timeout / 1000}s)...`));
-    const stopButtonSelector = 'button:has(i:has-text("stop")), button[aria-label*="Stop" i], button:has(i:has-text("progress_activity"))';
-    let lastNewCount = 0;
-    let stableChecks = 0;
-
-    while (Date.now() - startTime < timeout) {
-      await this.verifyNoBillingModals(page);
-      await this.handleAssistantApproval(page);
-
-      const declined = await page
-        .locator('text="violate our policies", text="couldn\'t generate", text="can\'t help with that", text="unable to generate"')
-        .first()
-        .isVisible()
-        .catch(() => false);
-      if (declined) throw new Error('Google Flow declined the generation (policy / safety response).');
-
-      const nowMedia = await this.collectGeneratedMediaMap(page);
-      const newCount = [...nowMedia.keys()].filter((id) => !beforeMedia.has(id)).length;
-
-      const isBusy =
-        (await page.locator(stopButtonSelector).first().isVisible().catch(() => false)) ||
-        (await page.locator('[aria-busy="true"], [role="progressbar"]').first().isVisible().catch(() => false));
-
-      if (newCount > 0 && !isBusy) {
-        stableChecks = newCount === lastNewCount ? stableChecks + 1 : 0;
-        lastNewCount = newCount;
-        if (stableChecks >= 2) {
-          console.log(chalk.bold.green(`✓ Generation finished — ${newCount} new asset(s).`));
-          break;
-        }
-      }
-
-      await page.waitForTimeout(2500);
-    }
-
-    // 8. Candidates are the assets that were NOT present before this submit.
-    await page.waitForTimeout(1000);
-    const afterMedia = await this.collectGeneratedMediaMap(page);
-    const candidateSrcs: string[] = [...afterMedia.keys()]
-      .filter((id) => !beforeMedia.has(id))
-      .map((id) => afterMedia.get(id)!)
-      .filter(Boolean);
     console.log(
-      chalk.cyan(`👉 Post-generation: ${candidateSrcs.length} new generated asset(s) (workspace already had ${beforeMedia.size}).`)
+      chalk.gray(`Diagnostics - Generation start: ${new Date(startTime).toISOString()}, baseline assets: ${beforeMedia.size}`)
     );
 
-    if (candidateSrcs.length === 0) {
-      throw new Error(
-        `No new generated image asset appeared after ${timeout / 1000}s at ${page.url()}. ` +
-          `Flow may have asked a follow-up question instead of generating, or the media-card markup changed.`
-      );
-    }
+    const wrapped = `${FlowImageGenerator.IMAGE_GENERATION_DIRECTIVE}\n\n[IMAGE DESCRIPTION]\n${prompt}`;
+    await this.sendChatPrompt(page, wrapped);
+    console.log(chalk.green('✓ Prompt sent to the Flow assistant.'));
+
+    // 6. Wait for a genuinely-new asset; nudge the assistant if it stalls.
+    console.log(chalk.yellow(`⏳ Waiting for the generated image (timeout: ${timeout / 1000}s)...`));
+    const candidateSrcs = await this.waitForNewImageAsset(page, beforeMedia, startTime, timeout);
+    console.log(chalk.cyan(`👉 ${candidateSrcs.length} new generated asset(s).`));
 
     // 9. Semantic identity tracking & validation (Hash checks)
     let selectedSrc = '';
