@@ -376,56 +376,86 @@ export class FlowImageGenerator {
   }
 
   /**
-   * Attaches one or more master reference images to Google Flow's current generation session.
+   * Attaches reference/source images into the chat composer via the "+" media
+   * picker: open it, upload the files, then "Add to Prompt". Used for scene
+   * keyframe master references and for the image-to-video source frame.
    */
   public static async attachReferenceImages(page: Page, referenceImagePaths: string[]): Promise<void> {
     const validPaths = referenceImagePaths.filter((p) => fs.existsSync(p)).map((p) => path.resolve(p));
     if (validPaths.length === 0) return;
 
-    console.log(chalk.cyan(`\n🖼️  Attaching ${validPaths.length} visual continuity reference image(s)...`));
+    console.log(chalk.cyan(`\n🖼️  Attaching ${validPaths.length} image(s) to the prompt...`));
     for (const p of validPaths) {
-      const stats = fs.statSync(p);
-      console.log(chalk.gray(`  - Reference: ${path.basename(p)} (${(stats.size / 1024).toFixed(1)} KB)`));
+      console.log(chalk.gray(`  - ${path.basename(p)} (${(fs.statSync(p).size / 1024).toFixed(1)} KB)`));
     }
 
-    // Direct input[type="file"]
+    // 1. Open the "+" media picker next to the composer.
+    const addSelectors = [
+      'button:has(i:text-is("add_2"))',
+      'button:has(i:text-is("add"))',
+      'button[aria-label*="add media" i]',
+      'button[aria-label*="attach" i]',
+    ];
+    let opened = false;
+    for (const selector of addSelectors) {
+      const btn = page.locator(selector).first();
+      if (await btn.isVisible().catch(() => false)) {
+        await btn.click().catch(() => {});
+        await page.waitForTimeout(1500);
+        opened = true;
+        break;
+      }
+    }
+
+    // 2. Feed the files. The picker exposes a hidden <input type=file accept=image/*>;
+    //    a "Upload media" affordance opens a native chooser as a fallback.
+    let filesSet = false;
     const fileInput = page.locator('input[type="file"]').first();
     if ((await fileInput.count().catch(() => 0)) > 0) {
       try {
         await fileInput.setInputFiles(validPaths);
-        console.log(chalk.green(`✓ Attached ${validPaths.length} reference file(s) via file input.`));
-        await page.waitForTimeout(3500); // Allow thumbnail previews to render fully
-        return;
+        filesSet = true;
       } catch {
-        // continue
+        // fall through to the chooser
       }
     }
-
-    // Add Media menu
-    const addMediaBtn = page.locator('button:has-text("Add Media"), [aria-label*="Add Media" i]').first();
-    if (await addMediaBtn.isVisible().catch(() => false)) {
-      try {
-        await addMediaBtn.click().catch(() => {});
-        await page.waitForTimeout(1000);
-        const uploadMenuItem = page.locator('button:has-text("Upload media"), div[role="menuitem"]:has-text("Upload media"), text="Upload media"').first();
-        if (await uploadMenuItem.isVisible().catch(() => false)) {
-          const [fileChooser] = await Promise.all([
-            page.waitForEvent('filechooser', { timeout: 5000 }),
-            uploadMenuItem.click().catch(() => {}),
+    if (!filesSet) {
+      const uploadBtn = page.locator('button:has-text("Upload media"), [role="menuitem"]:has-text("Upload media"), text="Upload media"').first();
+      if (await uploadBtn.isVisible().catch(() => false)) {
+        try {
+          const [chooser] = await Promise.all([
+            page.waitForEvent('filechooser', { timeout: 6000 }),
+            uploadBtn.click().catch(() => {}),
           ]);
-          if (fileChooser) {
-            await fileChooser.setFiles(validPaths);
-            console.log(chalk.green(`✓ Attached ${validPaths.length} reference file(s) via "Upload media" file chooser.`));
-            await page.waitForTimeout(3500);
+          if (chooser) {
+            await chooser.setFiles(validPaths);
+            filesSet = true;
           }
+        } catch {
+          // continue
         }
-      } catch {
-        // continue
       }
     }
 
-    await page.keyboard.press('Escape').catch(() => {});
-    await page.waitForTimeout(1000);
+    if (!filesSet) {
+      console.log(chalk.yellow('⚠️  Could not attach reference images (no file input / upload control found).'));
+      await page.keyboard.press('Escape').catch(() => {});
+      return;
+    }
+
+    // 3. Let the upload settle, then confirm with "Add to Prompt".
+    await page.waitForTimeout(4000);
+    const addToPrompt = page
+      .locator('button:has-text("Add to Prompt"), button:has-text("Add to prompt"), button:has-text("Insert")')
+      .first();
+    if (await addToPrompt.isVisible().catch(() => false)) {
+      await addToPrompt.click().catch(() => {});
+      await page.waitForTimeout(2000);
+    } else {
+      await page.keyboard.press('Escape').catch(() => {});
+    }
+    console.log(chalk.green(`✓ ${validPaths.length} image(s) attached to the prompt.`));
+    await page.waitForTimeout(1500);
   }
 
   /**
@@ -592,8 +622,11 @@ export class FlowImageGenerator {
     for (const frame of page.frames()) {
       let srcs: string[] = [];
       try {
-        srcs = await frame.$$eval('img', (imgs) =>
-          imgs.map((i) => (i as HTMLImageElement).currentSrc || (i as HTMLImageElement).src)
+        srcs = await frame.$$eval('img, video, source', (els) =>
+          els.flatMap((e) => {
+            const m = e as HTMLImageElement & HTMLVideoElement & HTMLSourceElement;
+            return [m.currentSrc, m.src, m.poster].filter(Boolean) as string[];
+          })
         );
       } catch {
         // frame detached mid-scan — ignore
