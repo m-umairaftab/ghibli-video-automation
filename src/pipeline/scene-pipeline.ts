@@ -316,7 +316,7 @@ export class ScenePipelineRunner {
             summary.videoSizeMb = vidCheck.sizeBytes / 1024 / 1024;
             summary.videoDurationSec = vidCheck.durationSeconds || scene.durationSeconds;
             summary.status = 'COMPLETED';
-            stateManager.updateScene(n, { status: 'COMPLETED', videoPath: path.relative(projDir, videoPath), completedAt: new Date().toISOString() });
+            stateManager.updateScene(n, { status: 'COMPLETED', videoPath: path.relative(projDir, videoPath), completedAt: new Date().toISOString(), error: undefined });
           } else {
             stateManager.updateScene(n, { status: 'VIDEO_GENERATING' });
             await FlowImageGenerator.verifyNoBillingModals(page);
@@ -344,7 +344,7 @@ export class ScenePipelineRunner {
             summary.videoSizeMb = postVidCheck.sizeBytes / 1024 / 1024;
             summary.videoDurationSec = postVidCheck.durationSeconds || scene.durationSeconds;
             summary.status = 'COMPLETED';
-            stateManager.updateScene(n, { status: 'COMPLETED', videoPath: path.relative(projDir, videoPath), completedAt: new Date().toISOString() });
+            stateManager.updateScene(n, { status: 'COMPLETED', videoPath: path.relative(projDir, videoPath), completedAt: new Date().toISOString(), error: undefined });
           }
 
           summaries.push(summary);
