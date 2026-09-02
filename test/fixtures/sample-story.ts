@@ -83,6 +83,7 @@ function baseScene(overrides: Partial<Scene> & Pick<Scene, 'sceneNumber' | 'loca
     continuity: { timeOfDay: 'afternoon', weather: 'rain', activeProps: [], characterState: 'calm' },
     negativeConstraints: [],
     motionPrompt: 'placeholder supporting motion detail',
+    dialogue: [],
     asmr: [],
     isAerial: false,
     ...overrides,

@@ -15,6 +15,8 @@ export interface VideoGenerationOptions {
   flowWorkspaceUrl?: string;
   /** Video model id (see VIDEO_MODEL_LABELS). Selected once in the agent settings. */
   model?: string;
+  /** Flow preset voices (+ optional Customize Performance text) for characters who speak in this scene — see FlowImageGenerator.attachVoiceReferences. */
+  voiceReferences?: { name: string; performance?: string }[];
 }
 
 /** True if the first bytes look like an MP4 (`ftyp`) or WebM/Matroska container. */
@@ -58,8 +60,13 @@ export class FlowVideoGenerator {
     await FlowImageGenerator.startFreshSession(page);
     await FlowImageGenerator.verifyNoBillingModals(page);
 
-    // 2. Attach the source keyframe.
+    // 2. Attach the source keyframe, then any voice references for
+    //    characters who speak in this scene (pins the Omni model's dialogue
+    //    voicing to the same preset every time that character speaks).
     await FlowImageGenerator.attachReferenceImages(page, [options.imagePath]);
+    if (options.voiceReferences && options.voiceReferences.length > 0) {
+      await FlowImageGenerator.attachVoiceReferences(page, options.voiceReferences);
+    }
 
     // 3. Baseline media, then send the animate instruction.
     const beforeMedia = await FlowImageGenerator.collectGeneratedMediaMap(page);

@@ -21,16 +21,21 @@ export interface LoudnessMeasurement {
   offset: string;
 }
 
+/** One synthesised dialogue line already assigned an ffmpeg `-i` index. */
+export interface GraphDialogue {
+  inputIndex: number;
+  offsetSeconds: number;
+  gainDb: number;
+}
+
 /** Index-addressed inputs for `buildFilterComplex` (the pure graph concern). */
 export interface GraphClip {
   path: string;
   durationSeconds: number;
   hasAudio: boolean;
   loudness?: LoudnessMeasurement;
-  /** ffmpeg `-i` index of this scene's synthesised dialogue audio, if any. */
-  dialogueInputIndex?: number;
-  dialogueOffsetSeconds?: number;
-  dialogueGainDb?: number;
+  /** This scene's synthesised dialogue lines (local `say` fallback only) — usually empty, since Flow-voiced dialogue is already inside the clip's own audio. */
+  dialogue: GraphDialogue[];
 }
 
 export interface GraphMusic {
@@ -51,7 +56,7 @@ export interface ComposeClipInput {
   durationSeconds: number;
   hasAudio: boolean;
   loudness?: LoudnessMeasurement;
-  dialogue?: { path: string; offsetSeconds: number; gainDb: number };
+  dialogue: { path: string; offsetSeconds: number; gainDb: number }[];
 }
 
 export interface ComposeMusicInput {
@@ -145,20 +150,23 @@ function audioPreprocessLines(clip: GraphClip, order: number, cfg: ResolvedCompo
     ? `[${order}:a]aresample=${AUDIO_RATE}${loudnormFilter(cfg, clip.loudness)},${AFMT}`
     : `anullsrc=r=${AUDIO_RATE}:cl=stereo,atrim=0:${num(clip.durationSeconds)},asetpts=PTS-STARTPTS,${AFMT}`;
 
-  const hasDialogue = clip.dialogueInputIndex !== undefined;
-  if (!hasDialogue) {
+  if (clip.dialogue.length === 0) {
     lines.push(`${sceneChain}[a${order}]`);
     return lines;
   }
 
   lines.push(`${sceneChain}[a${order}_s]`);
-  const ms = Math.max(0, Math.round((clip.dialogueOffsetSeconds ?? 0) * 1000));
-  const gain = clip.dialogueGainDb ?? 0;
-  lines.push(
-    `[${clip.dialogueInputIndex}:a]aresample=${AUDIO_RATE},adelay=${ms}:all=1,volume=${num(gain)}dB,` +
-      `apad=whole_dur=${num(clip.durationSeconds)},atrim=0:${num(clip.durationSeconds)},${AFMT}[a${order}_d]`
-  );
-  lines.push(`[a${order}_s][a${order}_d]amix=inputs=2:duration=first:normalize=0[a${order}]`);
+  const dialogueLabels: string[] = [`[a${order}_s]`];
+  clip.dialogue.forEach((d, di) => {
+    const ms = Math.max(0, Math.round(d.offsetSeconds * 1000));
+    const label = `a${order}_d${di}`;
+    lines.push(
+      `[${d.inputIndex}:a]aresample=${AUDIO_RATE},adelay=${ms}:all=1,volume=${num(d.gainDb)}dB,` +
+        `apad=whole_dur=${num(clip.durationSeconds)},atrim=0:${num(clip.durationSeconds)},${AFMT}[${label}]`
+    );
+    dialogueLabels.push(`[${label}]`);
+  });
+  lines.push(`${dialogueLabels.join('')}amix=inputs=${dialogueLabels.length}:duration=first:normalize=0[a${order}]`);
   return lines;
 }
 
@@ -287,14 +295,13 @@ export function buildComposeFfmpegArgs(
     durationSeconds: c.durationSeconds,
     hasAudio: c.hasAudio,
     loudness: c.loudness,
+    dialogue: [],
   }));
 
   clips.forEach((c, i) => {
-    if (c.dialogue) {
-      inputs.push(c.dialogue.path);
-      graphClips[i].dialogueInputIndex = inputs.length - 1;
-      graphClips[i].dialogueOffsetSeconds = c.dialogue.offsetSeconds;
-      graphClips[i].dialogueGainDb = c.dialogue.gainDb;
+    for (const d of c.dialogue) {
+      inputs.push(d.path);
+      graphClips[i].dialogue.push({ inputIndex: inputs.length - 1, offsetSeconds: d.offsetSeconds, gainDb: d.gainDb });
     }
   });
 

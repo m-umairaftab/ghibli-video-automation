@@ -132,6 +132,25 @@ export const FLOW_SELECTORS = {
     ],
   },
 
+  // Voice reference library — the same "+" asset picker used for reference
+  // images has a "Voices" tab of Flow's own named preset voices (e.g. "Kore",
+  // "Gacrux"). There is no way to attach a custom/cloned voice sample — only
+  // these presets are selectable (confirmed live: the upload control's file
+  // input has `accept="image/*"`, no audio). Selecting one attaches it as a
+  // chip on the current prompt, the same way an uploaded image gets "Added
+  // to Prompt" — the audio equivalent of a character reference image.
+  voice: {
+    voicesTab: ['button:has-text("Voices")', '[role="tab"]:has-text("Voices")', 'text=Voices'],
+    searchAssets: ['input[placeholder*="Search assets" i]'],
+    // The "Customize Performance (optional)" textarea in a selected voice's
+    // detail pane — "Describe how your character's voice sounds". Filled
+    // from Character.voiceDescription before confirming the selection, so
+    // the preset is tuned toward that character's actual age/tone instead of
+    // relying on the base preset name alone.
+    performanceTextarea: ['textarea[placeholder*="Describe how your character" i]', 'textarea[placeholder*="voice sounds" i]'],
+    selectVoiceButton: ['button:has-text("Select voice")'],
+  },
+
   // Image-to-Video & Animation Actions
   video: {
     animateButton: [

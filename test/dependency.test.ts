@@ -65,3 +65,24 @@ describe('findScenesAffectedByReferences', () => {
     expect(findScenesAffectedByReferences(story, new Set(), new Set())).toEqual([]);
   });
 });
+
+describe('computeCharacterHash — voice fields excluded', () => {
+  it('is unchanged when flowVoiceName, voiceDescription, or ttsVoice are added — only the reference IMAGE-relevant fields count', () => {
+    const story = buildSampleStory();
+    const grandma = story.characters.find((c) => c.id === 'char_grandmother')!;
+    const baseline = computeCharacterHash(grandma);
+
+    expect(computeCharacterHash({ ...grandma, flowVoiceName: 'Gacrux' })).toBe(baseline);
+    expect(computeCharacterHash({ ...grandma, voiceDescription: 'warm and mature' })).toBe(baseline);
+    expect(computeCharacterHash({ ...grandma, ttsVoice: 'Samantha' })).toBe(baseline);
+    expect(computeCharacterHash({ ...grandma, flowVoiceName: 'Gacrux', voiceDescription: 'warm and mature', ttsVoice: 'Samantha' })).toBe(baseline);
+  });
+
+  it('still changes when a visually-relevant field (e.g. appearance) changes', () => {
+    const story = buildSampleStory();
+    const grandma = story.characters.find((c) => c.id === 'char_grandmother')!;
+    const baseline = computeCharacterHash(grandma);
+    const recolored = { ...grandma, appearance: { ...grandma.appearance, clothing: 'a bright red coat' } };
+    expect(computeCharacterHash(recolored)).not.toBe(baseline);
+  });
+});

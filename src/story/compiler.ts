@@ -11,6 +11,9 @@ export interface CompiledScene {
   videoPrompt: string;
   requiredCharacterIds: string[];
   requiredLocationId: string;
+  /** Flow preset voice names to attach before generating this scene's video (deduped, in dialogue order). */
+  /** Flow preset voice(s) to attach before generating this scene's video, one entry per unique speaking character with a flowVoiceName set. */
+  requiredVoiceReferences: { name: string; performance?: string }[];
 }
 
 export interface LintResult {
@@ -70,12 +73,15 @@ export class StoryCompiler {
           errors.push(`Scene ${scene.sceneNumber} references unknown characterId "${cid}".`);
         }
       }
-      if (scene.dialogue && !charIds.has(scene.dialogue.characterId)) {
-        errors.push(`Scene ${scene.sceneNumber} dialogue references unknown characterId "${scene.dialogue.characterId}".`);
+      for (const line of scene.dialogue) {
+        if (!charIds.has(line.characterId)) {
+          errors.push(`Scene ${scene.sceneNumber} dialogue references unknown characterId "${line.characterId}".`);
+        }
       }
     }
 
     errors.push(...this.lintDuplicateAdjacentScenes(sortedScenes));
+    warnings.push(...this.lintMissingVoiceDescriptions(story, sortedScenes));
 
     sortedScenes.forEach((s, idx) => {
       if (idx > 0 && !s.transition.previousSceneEnding) {
@@ -117,6 +123,30 @@ export class StoryCompiler {
       }
     }
     return errors;
+  }
+
+  /**
+   * A character who speaks anywhere in the story but has no voiceDescription
+   * has no consistency lever across their independently-generated scenes —
+   * warn (not block) so it doesn't get missed, same spirit as visualSignature
+   * for appearance.
+   */
+  private static lintMissingVoiceDescriptions(story: Story, sortedScenes: Scene[]): string[] {
+    const warnings: string[] = [];
+    const charById = new Map(story.characters.map((c) => [c.id, c]));
+    const warnedFor = new Set<string>();
+    for (const scene of sortedScenes) {
+      for (const line of scene.dialogue) {
+        const char = charById.get(line.characterId);
+        if (char && !char.voiceDescription && !warnedFor.has(char.id)) {
+          warnedFor.add(char.id);
+          warnings.push(
+            `Character "${char.id}" speaks (first in Scene ${scene.sceneNumber}) but has no voiceDescription — add one so every scene where they speak is steered toward the same voice.`
+          );
+        }
+      }
+    }
+    return warnings;
   }
 
   // ---------------------------------------------------------------------
@@ -216,7 +246,7 @@ export class StoryCompiler {
     return parts.join('\n\n');
   }
 
-  public static compileVideoPrompt(scene: Scene): string {
+  public static compileVideoPrompt(scene: Scene, charRegistry: CharacterRegistry): string {
     const parts: string[] = [];
     parts.push(`Animate the provided keyframe in authentic hand-drawn animation cadence.`);
 
@@ -238,6 +268,38 @@ export class StoryCompiler {
     );
 
     parts.push(`SUPPORTING MOTION DETAIL:\n${scene.motionPrompt}`);
+
+    // Dialogue: tells Flow to actually VOICE these lines as part of the video
+    // generation (not a silent clip dubbed over afterward) — this is the fix
+    // for a character's mouth staying shut while a disconnected voice-over
+    // plays. When a speaker has flowVoiceName, that exact preset is ALSO
+    // attached as a real reference to this generation (see
+    // FlowImageGenerator.attachVoiceReferences) — the primary consistency
+    // lever, same as a master reference image. voiceDescription is always
+    // included too, as a supplementary cue (and the only cue when no preset
+    // is set).
+    if (scene.dialogue.length > 0) {
+      const lines = scene.dialogue.map((d, i) => {
+        const speaker = charRegistry.get(d.characterId);
+        const voiceDesc = speaker.voiceDescription || `a voice natural for ${speaker.appearance.age} ${speaker.appearance.gender}`;
+        const voiceLine = speaker.flowVoiceName
+          ? `Voice: the attached "${speaker.flowVoiceName}" voice reference (${voiceDesc}).`
+          : `Voice: ${voiceDesc}.`;
+        const delivery = d.tone || 'natural, matching the calm mood of this scene';
+        return (
+          `${i + 1}. ${speaker.name.toUpperCase()} speaks aloud: "${d.text}"\n` +
+          `   ${voiceLine}\n` +
+          `   Delivery for this exact line: ${delivery}.\n` +
+          `   ${speaker.name}'s mouth, jaw, and facial expression must move naturally and visibly as these exact words are spoken, with an expression matching that delivery — this is NOT a silent shot.`
+        );
+      });
+      parts.push(
+        [
+          `DIALOGUE (voice this in the generated video itself, synced to visible mouth movement, in this order):`,
+          ...lines,
+        ].join('\n')
+      );
+    }
 
     if (scene.asmr && scene.asmr.length > 0) {
       const hints = scene.asmr.map((c) => c.replace(/_/g, ' ')).join(', ');
@@ -268,9 +330,19 @@ export class StoryCompiler {
     const compiledScenes: CompiledScene[] = story.scenes.map((scene) => ({
       sceneNumber: scene.sceneNumber,
       imagePrompt: this.compileImagePrompt(scene, story, charRegistry, locRegistry),
-      videoPrompt: this.compileVideoPrompt(scene),
+      videoPrompt: this.compileVideoPrompt(scene, charRegistry),
       requiredCharacterIds: scene.characterIds,
       requiredLocationId: scene.locationId,
+      requiredVoiceReferences: (() => {
+        const byName = new Map<string, string | undefined>();
+        for (const d of scene.dialogue) {
+          const speaker = charRegistry.get(d.characterId);
+          if (speaker.flowVoiceName && !byName.has(speaker.flowVoiceName)) {
+            byName.set(speaker.flowVoiceName, speaker.voiceDescription);
+          }
+        }
+        return [...byName.entries()].map(([name, performance]) => ({ name, performance }));
+      })(),
     }));
 
     const diff = diffStory(story, state);

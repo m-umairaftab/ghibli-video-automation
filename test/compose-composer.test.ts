@@ -150,14 +150,14 @@ describe.skipIf(!HAVE_FFMPEG)('FilmComposer — real FFmpeg assembly', () => {
 
   it.skipIf(!ttsAvailable())('synthesises scene dialogue and mixes it in (macOS say)', async () => {
     const story: any = buildSampleStory({ id: PROJECT_ID });
-    story.scenes[2].dialogue = { characterId: story.characters[0].id, text: 'Come in by the fire.', timestampOffsetSeconds: 0.5 };
+    story.scenes[2].dialogue = [{ characterId: story.characters[0].id, text: 'Come in by the fire.', timestampOffsetSeconds: 0.5 }];
     story.config.compose = { audioTwoPass: false, transitionSeconds: 0.4, dialogue: 'tts' };
     fs.writeFileSync(path.join(projDir(), 'story.json'), JSON.stringify(story, null, 2));
     patchState((s) => (s.scenes['3'].planHash = computeSceneHash(story.scenes[2])));
 
     const res = await composer().compose({ force: true });
     expect(res.success).toBe(true);
-    expect(fs.existsSync(path.join(projDir(), 'audio', 'tts', 'scene-03-dialogue.aiff'))).toBe(true);
+    expect(fs.existsSync(path.join(projDir(), 'audio', 'tts', 'scene-03-dialogue-0.aiff'))).toBe(true);
     expect(probeMedia(film())!.hasAudio).toBe(true);
 
     patchState((s) => (s.scenes['3'].planHash = computeSceneHash(buildSampleStory({ id: PROJECT_ID }).scenes[2])));

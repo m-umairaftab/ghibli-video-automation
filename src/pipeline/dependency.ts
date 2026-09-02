@@ -1,8 +1,16 @@
 import { Character, Location, Scene, Story } from '../core/types.js';
 import { hashObject, ProjectState } from './project-state.js';
 
+/**
+ * Hashes only the fields that actually feed the master REFERENCE IMAGE
+ * prompt (CharacterRegistry.buildMasterReferencePrompt). `flowVoiceName`/
+ * `voiceDescription`/`ttsVoice` only affect the video dialogue prompt —
+ * excluding them means editing a character's voice never marks their
+ * already-generated, unrelated reference image as STALE.
+ */
 export function computeCharacterHash(character: Character): string {
-  return hashObject(character);
+  const { flowVoiceName, voiceDescription, ttsVoice, ...visual } = character;
+  return hashObject(visual);
 }
 
 export function computeLocationHash(location: Location): string {

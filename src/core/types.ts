@@ -21,6 +21,31 @@ export const CharacterSchema = z.object({
   personality: z.array(z.string()).default([]),
   visualSignature: z.string().min(1, 'Visual signature required'),
   canonicalDescription: z.string().min(1, 'Canonical description required'),
+  /**
+   * The exact name of one of Flow's own built-in preset voices (e.g. "Kore",
+   * "Gacrux" — browse them via the "+" asset picker's Voices tab). When set,
+   * this gets ATTACHED as a reference to every scene where the character
+   * speaks (FlowImageGenerator.attachVoiceReferences) — a real pinned
+   * reference, the audio equivalent of a master reference image, not just a
+   * hopeful text description. There is no way to attach a custom/cloned
+   * voice sample; only these presets are selectable.
+   */
+  flowVoiceName: z.string().optional(),
+  /**
+   * Plain-English description of this character's voice (pitch, tone, pace,
+   * age-appropriate timbre — e.g. "warm, soft-spoken elderly woman's voice,
+   * slightly raspy, unhurried pace"). Included in every scene's video prompt
+   * where this character has a dialogue line as a supplementary text cue —
+   * the primary consistency lever is `flowVoiceName` when set; this is the
+   * fallback (and always-included) description for when it isn't.
+   */
+  voiceDescription: z.string().optional(),
+  /**
+   * Exact macOS `say` voice name (e.g. "Samantha") for the LOCAL fallback
+   * path (`story.config.compose.dialogue: "tts"`). Only relevant if a scene's
+   * dialogue was never voiced natively by Flow and needs a local dub instead.
+   */
+  ttsVoice: z.string().optional(),
 });
 export type Character = z.infer<typeof CharacterSchema>;
 
@@ -50,6 +75,15 @@ export const DialogueSchema = z.object({
   characterId: z.string().min(1, 'Character ID for dialogue required'),
   text: z.string().min(1, 'Dialogue text required'),
   timestampOffsetSeconds: z.number().nonnegative().default(1.5),
+  /**
+   * Per-LINE delivery direction — how THIS line is said, not the character's
+   * baseline identity (that's Character.voiceDescription, which stays fixed).
+   * e.g. "angry, sharp, raised voice, clipped words" or "whispered gently,
+   * on the verge of tears" or "warm and amused, a soft laugh in her voice".
+   * The same character legitimately delivers different lines differently
+   * scene to scene, so this is authored fresh per line.
+   */
+  tone: z.string().optional(),
 });
 export type Dialogue = z.infer<typeof DialogueSchema>;
 
@@ -105,7 +139,16 @@ export const SceneSchema = z.object({
   continuity: SceneContinuitySchema,
   negativeConstraints: z.array(z.string()).default([]),
   motionPrompt: z.string().min(1, 'Motion prompt required'),
-  dialogue: DialogueSchema.optional(),
+  /**
+   * Ordered list of who-says-what in this scene — supports several characters
+   * speaking in one shot (e.g. a 3-4-character conversation). Each line is
+   * voiced natively by Flow at video-generation time (compileVideoPrompt
+   * builds an explicit [DIALOGUE] block from this array so the model animates
+   * real speech/mouth movement instead of a silent, dubbed-over clip); the
+   * local macOS-`say` compose path (`compose.dialogue: "tts"`) is only a
+   * fallback for a line Flow didn't voice.
+   */
+  dialogue: z.array(DialogueSchema).default([]),
   asmr: z.array(z.string()).default([]),
   isAerial: z.boolean().default(false),
 });

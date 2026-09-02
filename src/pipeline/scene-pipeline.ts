@@ -332,6 +332,7 @@ export class ScenePipelineRunner {
               debug: this.debug,
               flowWorkspaceUrl: state.flowWorkspaceUrl,
               model: story.config.videoModel,
+              voiceReferences: compiled.requiredVoiceReferences,
             });
 
             if (vidResult.flowWorkspaceUrl && vidResult.flowWorkspaceUrl !== state.flowWorkspaceUrl) {

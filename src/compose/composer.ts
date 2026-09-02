@@ -140,19 +140,23 @@ export class FilmComposer {
     }
   }
 
-  /** Synthesise each dialogue line and attach it to its scene's clip. Non-fatal on failure. */
+  /** Synthesise each dialogue line and attach it to its scene's clip. A scene can have several lines; non-fatal on failure. */
   private synthesizeDialogue(projDir: string, plan: CompositionPlan): string[] {
     const notes: string[] = [];
     if (plan.dialogue.length === 0) return notes;
+    const lineIndexInScene = new Map<number, number>();
     for (const line of plan.dialogue) {
-      const rel = path.join(TTS_DIR_RELATIVE, `scene-${String(line.sceneNumber).padStart(2, '0')}-dialogue.aiff`);
+      const idx = lineIndexInScene.get(line.sceneNumber) ?? 0;
+      lineIndexInScene.set(line.sceneNumber, idx + 1);
+
+      const rel = path.join(TTS_DIR_RELATIVE, `scene-${String(line.sceneNumber).padStart(2, '0')}-dialogue-${idx}.aiff`);
       const abs = path.join(projDir, rel);
       const ok = synthesizeSpeech(line.text, abs, line.voice);
       const clip = plan.clips.find((c) => c.sceneNumber === line.sceneNumber);
       if (ok && clip) {
-        clip.dialogue = { path: rel, offsetSeconds: line.offsetSeconds, gainDb: line.gainDb };
+        clip.dialogue.push({ path: rel, offsetSeconds: line.offsetSeconds, gainDb: line.gainDb });
       } else {
-        notes.push(`Scene ${line.sceneNumber}: dialogue TTS failed — leaving it silent.`);
+        notes.push(`Scene ${line.sceneNumber}: dialogue TTS failed — leaving that line silent.`);
       }
     }
     return notes;

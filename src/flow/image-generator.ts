@@ -522,6 +522,99 @@ export class FlowImageGenerator {
   }
 
   /**
+   * Attaches Flow's own named preset voices (e.g. "Kore", "Gacrux" — browsed
+   * via the "+" asset picker's Voices tab) to the current prompt, one per
+   * speaking character, so the Omni video model's dialogue voicing is pinned
+   * to the same voice every time that character speaks — the audio
+   * equivalent of attaching a character's master reference image. When a
+   * `performance` string is given, it's typed into that voice's "Customize
+   * Performance (optional)" field before confirming — this is how an "18-
+   * year-old"-sounding preset gets steered toward e.g. an actual 72-year-old
+   * grandmother, using the same text as Character.voiceDescription rather
+   * than asking the author to write the same thing twice. Skips (with a
+   * warning, never throws) a name that isn't found in the library — a
+   * typo'd or renamed preset must not abort the whole scene generation.
+   */
+  public static async attachVoiceReferences(page: Page, voices: { name: string; performance?: string }[]): Promise<void> {
+    const byName = new Map<string, string | undefined>();
+    for (const v of voices) {
+      const name = v.name?.trim();
+      if (name && !byName.has(name)) byName.set(name, v.performance?.trim());
+    }
+    const entries = [...byName.entries()].map(([name, performance]) => ({ name, performance }));
+    if (entries.length === 0) return;
+
+    console.log(chalk.cyan(`\n🎙️  Attaching ${entries.length} voice reference(s) to the prompt: ${entries.map((v) => v.name).join(', ')}`));
+
+    for (const { name, performance } of entries) {
+      let opened = false;
+      for (const selector of FLOW_SELECTORS.input.attachMediaButton) {
+        const btn = page.locator(selector).first();
+        if (await btn.isVisible().catch(() => false)) {
+          await btn.click().catch(() => {});
+          await page.waitForTimeout(1200);
+          opened = true;
+          break;
+        }
+      }
+      if (!opened) {
+        console.log(chalk.yellow(`⚠️  Could not open the asset picker to attach voice "${name}" — skipping.`));
+        continue;
+      }
+
+      let onVoicesTab = false;
+      for (const selector of FLOW_SELECTORS.voice.voicesTab) {
+        const tab = page.locator(selector).first();
+        if (await tab.isVisible().catch(() => false)) {
+          await tab.click().catch(() => {});
+          await page.waitForTimeout(1000);
+          onVoicesTab = true;
+          break;
+        }
+      }
+      if (!onVoicesTab) {
+        console.log(chalk.yellow(`⚠️  Could not find the Voices tab — skipping voice "${name}".`));
+        await page.keyboard.press('Escape').catch(() => {});
+        continue;
+      }
+
+      const search = page.locator(FLOW_SELECTORS.voice.searchAssets.join(', ')).first();
+      if (await search.isVisible().catch(() => false)) {
+        await search.fill(name).catch(() => {});
+        await page.waitForTimeout(800);
+      }
+
+      const row = page.getByText(name, { exact: false }).first();
+      if (!(await row.isVisible().catch(() => false))) {
+        console.log(chalk.yellow(`⚠️  Voice preset "${name}" not found in the Voices library — skipping.`));
+        await page.keyboard.press('Escape').catch(() => {});
+        continue;
+      }
+      await row.click().catch(() => {});
+      await page.waitForTimeout(800);
+
+      if (performance) {
+        const perfBox = page.locator(FLOW_SELECTORS.voice.performanceTextarea.join(', ')).first();
+        if (await perfBox.isVisible().catch(() => false)) {
+          await perfBox.fill(performance).catch(() => {});
+          await page.waitForTimeout(400);
+          console.log(chalk.gray(`  Customized performance for "${name}": ${performance}`));
+        }
+      }
+
+      const selectBtn = page.locator(FLOW_SELECTORS.voice.selectVoiceButton.join(', ')).first();
+      if (await selectBtn.isVisible().catch(() => false)) {
+        await selectBtn.click().catch(() => {});
+        await page.waitForTimeout(1200);
+        console.log(chalk.green(`✓ Voice "${name}" attached.`));
+      } else {
+        console.log(chalk.yellow(`⚠️  No "Select voice" confirmation button found for "${name}" — skipping.`));
+        await page.keyboard.press('Escape').catch(() => {});
+      }
+    }
+  }
+
+  /**
    * Automates the generation of a single keyframe image with strict lifecycle synchronization, reference hash duplicate guards, and card focusing.
    */
   public static async generateImage(

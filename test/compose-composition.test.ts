@@ -113,8 +113,8 @@ describe('resolveComposeConfig', () => {
 
 describe('computeCompositionHash', () => {
   const clips: ClipPlan[] = [
-    { sceneNumber: 1, path: 's1.mp4', videoSha256: 'a', durationSeconds: 10, hasAudio: true },
-    { sceneNumber: 2, path: 's2.mp4', videoSha256: 'b', durationSeconds: 10, hasAudio: true },
+    { sceneNumber: 1, path: 's1.mp4', videoSha256: 'a', durationSeconds: 10, hasAudio: true, dialogue: [] },
+    { sceneNumber: 2, path: 's2.mp4', videoSha256: 'b', durationSeconds: 10, hasAudio: true, dialogue: [] },
   ];
 
   it('is stable for identical inputs', () => {
@@ -190,7 +190,7 @@ describe('planComposition — blockers', () => {
 describe('planComposition — dialogue plan', () => {
   function storyWithLine(): Story {
     const story = buildSampleStory();
-    story.scenes[2].dialogue = { characterId: story.characters[0].id, text: 'Come in by the fire.', timestampOffsetSeconds: 3 };
+    story.scenes[2].dialogue = [{ characterId: story.characters[0].id, text: 'Come in by the fire.', timestampOffsetSeconds: 3 }];
     story.config.compose = { dialogue: 'tts', dialogueVoice: 'Samantha' } as any;
     return story;
   }
@@ -213,6 +213,24 @@ describe('planComposition — dialogue plan', () => {
     const story = storyWithLine();
     story.config.compose = { dialogue: 'off' } as any;
     expect(plan({ story, ttsAvailable: true }).dialogue).toEqual([]);
+  });
+
+  it('prefers the speaking character’s own ttsVoice over the global dialogueVoice', () => {
+    const story = storyWithLine();
+    story.characters = story.characters.map((c) => (c.id === story.characters[0].id ? { ...c, ttsVoice: 'Daniel' } : c));
+    const p = plan({ story, ttsAvailable: true });
+    expect(p.dialogue).toEqual([expect.objectContaining({ voice: 'Daniel' })]);
+  });
+
+  it('lists several lines for one scene when multiple characters speak in it', () => {
+    const story = buildSampleStory();
+    story.scenes[2].dialogue = [
+      { characterId: 'char_hana', text: 'Is the tea ready?', timestampOffsetSeconds: 1 },
+      { characterId: 'char_grandmother', text: 'Almost, dear.', timestampOffsetSeconds: 4 },
+    ];
+    story.config.compose = { dialogue: 'tts' } as any;
+    const p = plan({ story, ttsAvailable: true });
+    expect(p.dialogue.map((d) => d.text)).toEqual(['Is the tea ready?', 'Almost, dear.']);
   });
 });
 

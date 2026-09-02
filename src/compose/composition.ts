@@ -179,23 +179,26 @@ export function planComposition(input: PlanCompositionInput): CompositionPlan {
     music = input.music;
   }
 
-  // Dialogue
+  // Dialogue (local `say` fallback only — a scene voiced natively by Flow
+  // already has its speech baked into the clip's own audio track and should
+  // leave `compose.dialogue` at "off" so this doesn't double it up).
   const dialogue: DialogueLine[] = [];
   if (composeCfg.dialogue === 'tts') {
-    const withLines = orderedScenes.filter((s) => s.dialogue);
-    if (withLines.length > 0 && !ttsAvailable) {
-      warnings.push(
-        `dialogue is set to "tts" but macOS \`say\` is not available — ${withLines.length} line(s) will be left silent.`
-      );
+    const charById = new Map(story.characters.map((c) => [c.id, c]));
+    const totalLines = orderedScenes.reduce((n, s) => n + s.dialogue.length, 0);
+    if (totalLines > 0 && !ttsAvailable) {
+      warnings.push(`dialogue is set to "tts" but macOS \`say\` is not available — ${totalLines} line(s) will be left silent.`);
     } else {
-      for (const s of withLines) {
-        dialogue.push({
-          sceneNumber: s.sceneNumber,
-          text: s.dialogue!.text,
-          offsetSeconds: s.dialogue!.timestampOffsetSeconds,
-          gainDb: composeCfg.dialogueGainDb,
-          voice: composeCfg.dialogueVoice,
-        });
+      for (const s of orderedScenes) {
+        for (const line of s.dialogue) {
+          dialogue.push({
+            sceneNumber: s.sceneNumber,
+            text: line.text,
+            offsetSeconds: line.timestampOffsetSeconds,
+            gainDb: composeCfg.dialogueGainDb,
+            voice: charById.get(line.characterId)?.ttsVoice ?? composeCfg.dialogueVoice,
+          });
+        }
       }
     }
   }
@@ -207,7 +210,7 @@ export function planComposition(input: PlanCompositionInput): CompositionPlan {
   );
 
   const clips: ClipPlan[] = orderedScenes
-    .map((scene) => {
+    .map((scene): ClipPlan | undefined => {
       const probe = probes.get(scene.sceneNumber);
       const st = state.scenes[String(scene.sceneNumber)];
       if (!probe || !st?.videoPath) return undefined;
@@ -217,7 +220,8 @@ export function planComposition(input: PlanCompositionInput): CompositionPlan {
         videoSha256: probe.videoSha256,
         durationSeconds: probe.durationSeconds,
         hasAudio: probe.hasAudio,
-      } satisfies ClipPlan;
+        dialogue: [],
+      };
     })
     .filter((c): c is ClipPlan => c !== undefined);
 
