@@ -28,8 +28,8 @@ export function buildHana(): Character {
     name: 'Hana',
     role: 'Curious granddaughter',
     appearance: {
-      age: '10-year-old',
-      gender: 'young girl',
+      age: '24 years old',
+      gender: 'young woman',
       face: 'curious round face with flushed rosy cheeks and luminous dark brown eyes',
       hair: 'chestnut brown chin-length bob with soft straight bangs',
       skinTone: 'fair porcelain complexion',
@@ -39,7 +39,7 @@ export function buildHana(): Character {
     },
     personality: ['inquisitive', 'playful'],
     visualSignature: 'chestnut bob with bangs, mustard yellow pinafore, bright cherry-red boots',
-    canonicalDescription: 'Hana, a 10-year-old girl with a chestnut bob, dressed in a mustard yellow pinafore.',
+    canonicalDescription: 'Hana, a 24-year-old young woman with a chestnut bob, dressed in a mustard yellow pinafore.',
   };
 }
 

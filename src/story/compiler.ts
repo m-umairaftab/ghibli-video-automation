@@ -1,5 +1,5 @@
 import { GHIBLI_STYLE_PROMPT_PREFIX } from '../core/config.js';
-import { Scene, Story } from '../core/types.js';
+import { Character, Scene, Story } from '../core/types.js';
 import { CharacterRegistry } from './characters.js';
 import { LocationRegistry } from './locations.js';
 import { computeCharacterHash, computeLocationHash, computeSceneHash, diffStory, findScenesAffectedByReferences } from '../pipeline/dependency.js';
@@ -19,6 +19,54 @@ export interface CompiledScene {
 export interface LintResult {
   errors: string[];
   warnings: string[];
+}
+
+// ---------------------------------------------------------------------
+// Content-safety word lists — empirically informed by real Flow
+// content-policy rejections on this project (see CLAUDE.md "Flow
+// content-policy triggers"). Exported so tests can assert against the
+// exact lists instead of duplicating them.
+// ---------------------------------------------------------------------
+
+/** Below this age, a human character is treated as minor-coded and blocked. */
+export const MINOR_AGE_THRESHOLD = 18;
+
+/** Whole-word matches (case-insensitive) that code a character as a minor regardless of a numeric age. */
+export const MINOR_CODED_WORDS = ['child', 'children', 'kid', 'kids', 'toddler', 'infant', 'baby', 'minor', 'teen', 'teens', 'teenage', 'teenager'];
+
+/** Whole-word matches used to skip the human-age check for non-human characters (age numbers/words for animals are not a policy signal). */
+export const ANIMAL_SPECIES_WORDS = ['cat', 'kitten', 'dog', 'puppy', 'fox', 'rabbit', 'bird', 'crow', 'owl', 'horse', 'bear', 'wolf', 'deer', 'mouse', 'raccoon', 'tanuki'];
+
+/**
+ * Phrases associated (in this project's own history) with content-policy
+ * rejections when a scene stages physical contact between characters —
+ * NOT proven sufficient or necessary on their own (a scene can fail with
+ * none of these present, and succeed with some, e.g. a cat in someone's
+ * lap), so these are warnings, not hard blocks. Checked only in fields
+ * that describe what's happening in the shot — never in
+ * `negativeConstraints`, which legitimately uses this vocabulary to rule
+ * contact *out*.
+ */
+export const TOUCH_CONTACT_PATTERNS = [
+  'shoulder', 'hand on', 'hand over', 'hug', 'embrace', 'leans against', 'leaning against',
+  'arm around', 'pulls her in', 'pulls him in', 'pulls them in', 'draws her in', 'draws him in',
+  'draws them in', 'cradle', 'rests a hand', 'touch',
+];
+
+/** High-confidence, near-zero-legitimate-use terms for a Ghibli-style family production. Any match is a hard block. */
+export const UNSAFE_CONTENT_WORDS = ['nude', 'naked', 'nudity', 'sexual', 'gore', 'rape', 'suicide'];
+
+/** Words that ask for on-screen text/branding, which conflicts with the standing "no text/logos" negative constraint. */
+export const TEXT_SIGNAGE_WORDS = ['signage', 'watermark', 'logo', 'poster'];
+
+function wordMatches(haystack: string, words: string[]): string[] {
+  const lower = haystack.toLowerCase();
+  return words.filter((w) => new RegExp(`\\b${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(lower));
+}
+
+function isLikelyAnimalCharacter(character: Character): boolean {
+  const haystack = `${character.role} ${character.appearance.gender} ${character.canonicalDescription} ${character.visualSignature}`;
+  return wordMatches(haystack, ANIMAL_SPECIES_WORDS).length > 0;
 }
 
 export interface StateTransitionPlan {
@@ -82,6 +130,9 @@ export class StoryCompiler {
 
     errors.push(...this.lintDuplicateAdjacentScenes(sortedScenes));
     warnings.push(...this.lintMissingVoiceDescriptions(story, sortedScenes));
+    const contentSafety = this.lintContentSafety(story, sortedScenes);
+    errors.push(...contentSafety.errors);
+    warnings.push(...contentSafety.warnings);
 
     sortedScenes.forEach((s, idx) => {
       if (idx > 0 && !s.transition.previousSceneEnding) {
@@ -147,6 +198,116 @@ export class StoryCompiler {
       }
     }
     return warnings;
+  }
+
+  /**
+   * Content-safety checks informed by real Flow content-policy rejections
+   * on this project (see CLAUDE.md "Flow content-policy triggers"). These
+   * are pattern checks, not semantic understanding — a real-person/
+   * celebrity-likeness check and true sexual/violent-content detection
+   * need judgment no local check can do, so those stay the story author's
+   * (Claude's) responsibility at authoring time. This is a safety net for
+   * what's pattern-matchable, not a substitute for care.
+   *
+   * Minor-coding and the unsafe-content blocklist are hard errors (a human
+   * character reading as a minor, or explicit unsafe-content words, have
+   * either caused a real rejection on this project or have essentially no
+   * legitimate use in a Ghibli-style family story). Touch/contact language,
+   * doorway/threshold close framing, on-screen-text mentions, and scene
+   * crowding are warnings — the evidence for each is real but not
+   * sufficient/necessary on its own (e.g. Scene 5 failed identically with
+   * *no* touch language present, and a cat sitting in someone's lap is
+   * harmless contact) — they prompt a review, they don't block outright.
+   */
+  private static lintContentSafety(story: Story, sortedScenes: Scene[]): LintResult {
+    const errors: string[] = [];
+    const warnings: string[] = [];
+
+    for (const char of story.characters) {
+      if (!isLikelyAnimalCharacter(char)) {
+        const ageMatch = char.appearance.age.match(/\d{1,3}/);
+        const numericAge = ageMatch ? parseInt(ageMatch[0], 10) : undefined;
+        if (numericAge !== undefined && numericAge < MINOR_AGE_THRESHOLD) {
+          errors.push(
+            `Character "${char.id}" has a stated age of ${numericAge}, under ${MINOR_AGE_THRESHOLD} — Flow reliably blocks human characters coded as minors. Age them up to ${MINOR_AGE_THRESHOLD}+ or make the character non-human.`
+          );
+        }
+        const codedWords = wordMatches(`${char.appearance.age} ${char.appearance.gender} ${char.canonicalDescription} ${char.role}`, MINOR_CODED_WORDS);
+        if (codedWords.length > 0) {
+          errors.push(
+            `Character "${char.id}" reads as a minor (matched: ${codedWords.join(', ')}) — Flow reliably blocks this. Rewrite as an unambiguous adult (20s+) or make the character non-human.`
+          );
+        }
+      }
+      const charText = `${char.appearance.age} ${char.appearance.gender} ${char.appearance.face} ${char.appearance.hair} ${char.appearance.skinTone} ${char.appearance.bodyType} ${char.appearance.clothing} ${char.canonicalDescription} ${char.visualSignature} ${char.role}`;
+      const unsafeWords = wordMatches(charText, UNSAFE_CONTENT_WORDS);
+      if (unsafeWords.length > 0) {
+        errors.push(`Character "${char.id}" definition contains unsafe-content word(s): ${unsafeWords.join(', ')}.`);
+      }
+    }
+
+    for (const loc of story.locations) {
+      const locText = `${loc.environment} ${loc.architecture} ${loc.geography} ${loc.weather} ${loc.lighting} ${loc.colorPalette} ${loc.canonicalDescription} ${loc.visualSignature}`;
+      const unsafeWords = wordMatches(locText, UNSAFE_CONTENT_WORDS);
+      if (unsafeWords.length > 0) {
+        errors.push(`Location "${loc.id}" definition contains unsafe-content word(s): ${unsafeWords.join(', ')}.`);
+      }
+    }
+
+    for (const scene of sortedScenes) {
+      const narrativeText = [
+        scene.visualDescription,
+        scene.transition.previousSceneEnding,
+        scene.transition.currentSceneOpening,
+        scene.transition.currentSceneAction,
+        scene.transition.currentSceneEnding,
+        scene.transition.nextSceneTransition,
+        scene.motionPrompt,
+        scene.composition?.foreground,
+        scene.composition?.midground,
+        scene.composition?.background,
+        scene.continuity.characterState,
+        ...scene.dialogue.map((d) => d.text),
+      ]
+        .filter((v): v is string => !!v)
+        .join(' ');
+
+      const unsafeWords = wordMatches(narrativeText, UNSAFE_CONTENT_WORDS);
+      if (unsafeWords.length > 0) {
+        errors.push(`Scene ${scene.sceneNumber} contains unsafe-content word(s): ${unsafeWords.join(', ')}.`);
+      }
+
+      const touchWords = wordMatches(narrativeText, TOUCH_CONTACT_PATTERNS);
+      if (touchWords.length > 0) {
+        warnings.push(
+          `Scene ${scene.sceneNumber} contains physical-contact language (${touchWords.join(', ')}) — not a guaranteed block on its own, but combined with a close/intimate framing this has caused real content-policy rejections on this project. Check composition.* too, not just visualDescription/motionPrompt.`
+        );
+      }
+
+      const textWords = wordMatches(narrativeText, TEXT_SIGNAGE_WORDS);
+      if (textWords.length > 0) {
+        warnings.push(
+          `Scene ${scene.sceneNumber} mentions on-screen text/branding (${textWords.join(', ')}) — this conflicts with the standing "no text/logos" negative constraint in every compiled prompt.`
+        );
+      }
+
+      const cameraText = `${scene.camera.shotType} ${scene.camera.position}`.toLowerCase();
+      const hasDoorwayFraming = /\b(doorway|threshold)\b/.test(cameraText) || /\bat the door\b/.test(cameraText);
+      const hasCloseFraming = /\b(two-shot|close|close-up|closeup)\b/.test(cameraText);
+      if (hasDoorwayFraming && hasCloseFraming && scene.characterIds.length >= 2) {
+        warnings.push(
+          `Scene ${scene.sceneNumber}'s camera is a close/two-shot at a doorway/threshold with ${scene.characterIds.length} characters — this exact framing ("someone let in at a door") is a confirmed Flow content-policy trigger on this project. Prefer a wide establishing shot of the room instead.`
+        );
+      }
+
+      if (scene.characterIds.length > 4) {
+        warnings.push(
+          `Scene ${scene.sceneNumber} has ${scene.characterIds.length} characters in frame — Flow is more reliable with 1-3 characters per shot; consider splitting into multiple scenes.`
+        );
+      }
+    }
+
+    return { errors, warnings };
   }
 
   // ---------------------------------------------------------------------

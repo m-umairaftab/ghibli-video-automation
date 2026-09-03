@@ -80,6 +80,49 @@ ASCII `snake_case` and describe the role (`char_grandmother`,
 (`GHIBLI_STYLE_PROMPT_PREFIX` and the master-reference prompt builders), not the
 language the script is written in.
 
+## Automated content-safety linting (`validate` / `compile` / every command that touches Flow)
+
+`StoryCompiler.lint()` (`src/story/compiler.ts`) runs the checks below on
+every `validate`, `compile`, `references`, `scenes`, `run`, `character`, and
+`location` invocation — **before any browser opens** — and is unit-tested in
+`test/compiler.test.ts`. It codifies the empirical findings below into
+machine-checked rules, so the next story is checked automatically instead of
+relying on remembering to re-read this file:
+
+- **Errors (hard-block every Flow-touching command until fixed):**
+  - A human character (i.e. not matched by `ANIMAL_SPECIES_WORDS`) with a
+    numeric `appearance.age` under `MINOR_AGE_THRESHOLD` (18), or matching
+    `MINOR_CODED_WORDS` ("teen", "teenage", "child", "kid", "toddler",
+    "infant", "baby", "minor") anywhere in `age`/`gender`/`canonicalDescription`/`role`.
+  - Any text in a character/location/scene matching `UNSAFE_CONTENT_WORDS`
+    (nude/naked/nudity/sexual/gore/rape/suicide) — a short, high-precision
+    list chosen to have effectively zero legitimate use in this kind of
+    story, deliberately not a sprawling blocklist that would false-positive
+    on innocent words.
+- **Warnings (printed, never block — the evidence for each is real but not
+  sufficient/necessary on its own):**
+  - Physical-contact language (`TOUCH_CONTACT_PATTERNS`: shoulder, hand
+    on/over, hug, embrace, leans against, arm around, pulls/draws ... in,
+    cradle, rests a hand, touch) anywhere in a scene's `visualDescription`,
+    `transition.*`, `motionPrompt`, or `composition.*` — **but not**
+    `negativeConstraints`, which legitimately uses this vocabulary to rule
+    contact *out*. Expect false positives (idioms like "looked back over her
+    shoulder") — that's why this is a warning to review, not a block.
+  - A close/two-shot framed at a `"doorway"`/`"threshold"` with 2+ characters
+    in the scene — the confirmed trigger from the scene-5 case study below.
+  - A scene's narrative text asking for visible signage/logo/watermark/poster
+    text, which conflicts with the standing "no text" negative constraint.
+  - More than 4 `characterIds` in one scene.
+  - A missing `voiceDescription` for a speaking character (pre-existing check).
+- **Deliberately NOT automated** (no local check can do this without a paid
+  API/LLM call): real-person/celebrity likeness, and genuine semantic
+  sexual/graphic-violence detection beyond the blocklist above. These stay
+  the story author's (Claude's) judgment call at authoring time.
+
+`MasterReferenceGenerator.generate()` (the `references` command) independently
+calls this same lint gate — it can be invoked standalone without `compile`
+first, so it must not be a path to Flow that skips the check.
+
 ## Flow content-policy triggers (empirically observed — keep this updated)
 
 Flow occasionally refuses a generation with "This generation might violate our

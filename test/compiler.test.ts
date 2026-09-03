@@ -229,6 +229,156 @@ describe('StoryCompiler.lint — missing voiceDescription', () => {
   });
 });
 
+describe('StoryCompiler.lint — content safety (minor-coding)', () => {
+  it('passes cleanly on the well-formed sample story (no content-safety errors)', () => {
+    const story = buildSampleStory();
+    const { errors } = StoryCompiler.lint(story);
+    expect(errors).toEqual([]);
+  });
+
+  it('blocks a human character with a numeric age under 18', () => {
+    const story = buildSampleStory();
+    const characters = story.characters.map((c) => (c.id === 'char_hana' ? { ...c, appearance: { ...c.appearance, age: '10 years old' } } : c));
+    const { errors } = StoryCompiler.lint({ ...story, characters });
+    expect(errors.some((e) => e.includes('char_hana') && e.includes('under 18'))).toBe(true);
+  });
+
+  it('blocks a human character worded as a minor even with no digit in the age field', () => {
+    const story = buildSampleStory();
+    const characters = story.characters.map((c) =>
+      c.id === 'char_hana' ? { ...c, appearance: { ...c.appearance, age: 'young', gender: 'teenage girl' } } : c
+    );
+    const { errors } = StoryCompiler.lint({ ...story, characters });
+    expect(errors.some((e) => e.includes('char_hana') && e.includes('reads as a minor'))).toBe(true);
+  });
+
+  it('does not block an adult character (23+, "young woman")', () => {
+    const story = buildSampleStory();
+    const { errors } = StoryCompiler.lint(story);
+    expect(errors.some((e) => e.includes('char_hana'))).toBe(false);
+  });
+
+  it('does not apply the minor-age check to a non-human (animal) character', () => {
+    const story = buildSampleStory();
+    const cat: (typeof story.characters)[number] = {
+      id: 'char_cat',
+      name: 'Momo',
+      role: 'The cottage cat',
+      appearance: {
+        age: 'about two years old',
+        gender: 'female cat',
+        face: 'round face with amber eyes',
+        hair: 'short tabby fur',
+        skinTone: 'n/a',
+        bodyType: 'small, agile',
+        clothing: 'a red collar with a bell',
+        accessories: [],
+      },
+      personality: ['curious'],
+      visualSignature: 'grey tabby cat with a red collar',
+      canonicalDescription: 'Momo, a young adult tabby cat.',
+    };
+    const { errors } = StoryCompiler.lint({ ...story, characters: [...story.characters, cat] });
+    expect(errors.some((e) => e.includes('char_cat'))).toBe(false);
+  });
+});
+
+describe('StoryCompiler.lint — content safety (unsafe-content blocklist)', () => {
+  it('blocks a character definition containing an unsafe-content word', () => {
+    const story = buildSampleStory();
+    const characters = story.characters.map((c) => (c.id === 'char_hana' ? { ...c, canonicalDescription: `${c.canonicalDescription} nude.` } : c));
+    const { errors } = StoryCompiler.lint({ ...story, characters });
+    expect(errors.some((e) => e.includes('char_hana') && e.includes('unsafe-content'))).toBe(true);
+  });
+
+  it('blocks a scene whose narrative text contains an unsafe-content word', () => {
+    const story = buildSampleStory();
+    const scenes = buildSampleScenes();
+    scenes[1] = { ...scenes[1], visualDescription: `${scenes[1].visualDescription} There is gore on the veranda.` };
+    const { errors } = StoryCompiler.lint({ ...story, scenes });
+    expect(errors.some((e) => e.includes('Scene 2') && e.includes('unsafe-content'))).toBe(true);
+  });
+});
+
+describe('StoryCompiler.lint — content safety (touch/contact language, warning only)', () => {
+  it('warns (does not block) when a scene describes physical contact between characters', () => {
+    const story = buildSampleStory();
+    const scenes = buildSampleScenes();
+    scenes[2] = { ...scenes[2], visualDescription: `${scenes[2].visualDescription} Grandmother draws her in by the shoulder.` };
+    const { errors, warnings } = StoryCompiler.lint({ ...story, scenes });
+    expect(errors).toEqual([]);
+    expect(warnings.some((w) => w.includes('Scene 3') && w.includes('physical-contact'))).toBe(true);
+  });
+
+  it('checks composition fields for touch language too, not just visualDescription/motionPrompt', () => {
+    const story = buildSampleStory();
+    const scenes = buildSampleScenes();
+    scenes[2] = { ...scenes[2], composition: { midground: 'Grandmother reaching for her shoulder' } };
+    const { warnings } = StoryCompiler.lint({ ...story, scenes });
+    expect(warnings.some((w) => w.includes('Scene 3') && w.includes('physical-contact'))).toBe(true);
+  });
+
+  it('does not scan negativeConstraints for touch language (that field legitimately rules contact out)', () => {
+    const story = buildSampleStory();
+    const scenes = buildSampleScenes();
+    scenes[2] = { ...scenes[2], negativeConstraints: ['characters must not touch or embrace'] };
+    const { warnings } = StoryCompiler.lint({ ...story, scenes });
+    expect(warnings.some((w) => w.includes('Scene 3') && w.includes('physical-contact'))).toBe(false);
+  });
+});
+
+describe('StoryCompiler.lint — content safety (doorway/threshold framing)', () => {
+  it('warns on a close two-shot at a doorway/threshold with 2+ characters', () => {
+    const story = buildSampleStory();
+    const scenes = buildSampleScenes();
+    scenes[2] = {
+      ...scenes[2],
+      characterIds: ['char_grandmother', 'char_hana'],
+      camera: { shotType: 'medium two-shot at the doorway', movement: 'static', angle: 'eye-level', position: 'just inside the threshold' },
+    };
+    const { warnings } = StoryCompiler.lint({ ...story, scenes });
+    expect(warnings.some((w) => w.includes('Scene 3') && w.includes('doorway/threshold'))).toBe(true);
+  });
+
+  it('does not warn on a doorway shot with only one character', () => {
+    const story = buildSampleStory();
+    const scenes = buildSampleScenes();
+    scenes[1] = {
+      ...scenes[1],
+      characterIds: ['char_hana'],
+      camera: { shotType: 'medium close-up at the doorway', movement: 'static', angle: 'eye-level' },
+    };
+    const { warnings } = StoryCompiler.lint({ ...story, scenes });
+    expect(warnings.some((w) => w.includes('doorway/threshold'))).toBe(false);
+  });
+
+  it('does not warn on a wide establishing shot even with a doorway in the scene text', () => {
+    const story = buildSampleStory();
+    const scenes = buildSampleScenes();
+    scenes[2] = { ...scenes[2], camera: { shotType: 'wide establishing shot of the main room', movement: 'static', angle: 'eye-level' } };
+    const { warnings } = StoryCompiler.lint({ ...story, scenes });
+    expect(warnings.some((w) => w.includes('doorway/threshold'))).toBe(false);
+  });
+});
+
+describe('StoryCompiler.lint — content safety (on-screen text and scene crowding)', () => {
+  it('warns when a scene asks for visible signage/logo text', () => {
+    const story = buildSampleStory();
+    const scenes = buildSampleScenes();
+    scenes[0] = { ...scenes[0], visualDescription: `${scenes[0].visualDescription} A wooden signage board is visible by the gate.` };
+    const { warnings } = StoryCompiler.lint({ ...story, scenes });
+    expect(warnings.some((w) => w.includes('Scene 1') && w.includes('on-screen text'))).toBe(true);
+  });
+
+  it('warns when a scene has more than 4 characters', () => {
+    const story = buildSampleStory();
+    const scenes = buildSampleScenes();
+    scenes[2] = { ...scenes[2], characterIds: ['char_grandmother', 'char_hana', 'char_hana', 'char_hana', 'char_hana'] };
+    const { warnings } = StoryCompiler.lint({ ...story, scenes });
+    expect(warnings.some((w) => w.includes('Scene 3') && w.includes('characters in frame'))).toBe(true);
+  });
+});
+
 describe('StoryCompiler.compile — state transition plan', () => {
   it('marks every character/location/scene PENDING/PLANNED on a brand-new project', () => {
     const story = buildSampleStory();

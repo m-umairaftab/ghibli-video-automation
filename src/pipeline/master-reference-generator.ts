@@ -218,6 +218,14 @@ export class MasterReferenceGenerator {
     const logsDir = this.projectStore.logsDir(this.projectId);
     this.projectStore.scaffoldProject(this.projectId);
 
+    // Same lint-error gate as ScenePipelineRunner — `references` can be run
+    // standalone (without `compile`/`scenes` first), so it must not be the
+    // one path to Flow that skips content-safety/structural lint errors.
+    const lint = StoryCompiler.lint(story);
+    if (lint.errors.length > 0) {
+      throw new Error(`story.json has unresolved lint errors — run \`pnpm ghibli validate ${this.projectId}\` for details:\n- ${lint.errors.join('\n- ')}`);
+    }
+
     const stateManager = new ProjectStateManager(projDir);
     let state = stateManager.initOrLoad(this.projectId);
 
