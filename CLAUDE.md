@@ -1,8 +1,20 @@
-# ghibli-video-automation — project rules
+# wan-ghibli-studio — project rules
 
 Local, developer-friendly AI video production system. One persistent project
 under `projects/<id>/` maps to one persistent Google Flow workspace, driven by
 Playwright browser automation (never a paid API).
+
+> **Migration in progress (renamed from `ghibli-video-automation`).** This
+> project is moving from Google Flow browser automation to a fully
+> open-source, local pipeline — Wan video/image models served through
+> ComfyUI — so nothing needs to leave the machine and no paid API/credits are
+> involved. Everything below this note still documents the **previous
+> Flow/Playwright architecture** (`FlowImageGenerator`, `FlowVideoGenerator`,
+> the Flow-specific content-policy notes, etc.) and has not yet been rewritten
+> for ComfyUI/Wan — treat it as historical reference for the parts of the
+> pipeline that haven't been ported yet (story authoring, validation,
+> compose/FFmpeg), not as current instructions for the generation backend,
+> until it's updated alongside the actual ComfyUI integration.
 
 ## Hard constraints — never violate these
 

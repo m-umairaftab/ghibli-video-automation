@@ -1,1 +1,1 @@
-# ghibli-video-automation
+# wan-ghibli-studio

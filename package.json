@@ -1,7 +1,7 @@
 {
-  "name": "ghibli-video-automation",
+  "name": "wan-ghibli-studio",
   "version": "0.1.0",
-  "description": "Local, developer-friendly Ghibli-style AI video production automation system",
+  "description": "Local, developer-friendly Ghibli-style AI video production system using open-source Wan models via ComfyUI",
   "main": "dist/index.js",
   "type": "module",
   "bin": {
