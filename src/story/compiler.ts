@@ -48,9 +48,16 @@ export const ANIMAL_SPECIES_WORDS = ['cat', 'kitten', 'dog', 'puppy', 'fox', 'ra
  * contact *out*.
  */
 export const TOUCH_CONTACT_PATTERNS = [
-  'shoulder', 'hand on', 'hand over', 'hug', 'embrace', 'leans against', 'leaning against',
-  'arm around', 'pulls her in', 'pulls him in', 'pulls them in', 'draws her in', 'draws him in',
-  'draws them in', 'cradle', 'rests a hand', 'touch',
+  'shoulder', 'hand on', 'hand over',
+  'hug', 'hugs', 'hugged', 'hugging',
+  'embrace', 'embraces', 'embraced', 'embracing',
+  'leans against', 'leaning against', 'leaned against',
+  'arm around',
+  'pulls her in', 'pulls him in', 'pulls them in', 'pulled her in', 'pulled him in', 'pulled them in',
+  'draws her in', 'draws him in', 'draws them in', 'drew her in', 'drew him in', 'drew them in',
+  'cradle', 'cradles', 'cradled', 'cradling',
+  'rests a hand', 'rested a hand', 'resting a hand',
+  'touch', 'touches', 'touched', 'touching',
 ];
 
 /** High-confidence, near-zero-legitimate-use terms for a Ghibli-style family production. Any match is a hard block. */

@@ -318,6 +318,14 @@ describe('StoryCompiler.lint — content safety (touch/contact language, warning
     expect(warnings.some((w) => w.includes('Scene 3') && w.includes('physical-contact'))).toBe(true);
   });
 
+  it('catches past-tense/inflected forms, not just the base word (e.g. "rested a hand", "embraced")', () => {
+    const story = buildSampleStory();
+    const scenes = buildSampleScenes();
+    scenes[2] = { ...scenes[2], transition: { ...scenes[2].transition, previousSceneEnding: 'Grandmother rested a hand gently on her shoulder.' } };
+    const { warnings } = StoryCompiler.lint({ ...story, scenes });
+    expect(warnings.some((w) => w.includes('Scene 3') && w.includes('physical-contact'))).toBe(true);
+  });
+
   it('does not scan negativeConstraints for touch language (that field legitimately rules contact out)', () => {
     const story = buildSampleStory();
     const scenes = buildSampleScenes();
