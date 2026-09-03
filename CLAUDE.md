@@ -208,6 +208,25 @@ use — there's no separate "mode":
   fully isolated project directory and Flow workspace; it never touches or
   overwrites any other project.
 
+**Adding a new `Character`/`Location`/`Scene` schema field in `src/core/types.ts`
+retroactively marks every existing project's matching entities STALE**, even
+on projects whose authored content never changed. `computeCharacterHash`/
+`computeLocationHash`/`computeSceneHash` hash the *entire* parsed object (Zod
+applies the new field's default the moment it's re-parsed), so a brand-new
+`z.array(z.string()).default([])`-style field changes the hash for every
+entity that doesn't set it, the instant `compile` next runs. This actually
+happened adding `Scene.mustHappen` and required manually restoring
+`ghibli-rainy-cottage`'s `pipeline-state.json` (`planHash` already matched
+post-compile; only `status` needed restoring from `STALE` back to
+`COMPLETED`/`FAILED`) rather than let it force real Flow regeneration of
+already-completed scenes for a schema change, not a content change. When
+adding a schema field on a project with existing generated work: after
+`compile` runs once, confirm the recomputed hash for an untouched entity
+actually differs only because of the new field (not a real change you missed
+elsewhere), then restore its `status` in `pipeline-state.json` via
+`ProjectStateManager.updateScene`/`updateCharacter`/`updateLocation` (never
+hand-edit the JSON directly) rather than accept the forced regeneration.
+
 ## Generation-quality safeguards (prompt engineering)
 
 Media validation (`src/pipeline/validator.ts`) can only check mechanical
@@ -227,6 +246,45 @@ explicit spatial relationship (e.g. "Hana stands fully in front of the
 window, her whole body clearly separated from the window frame and glass")
 rather than leaving it to the generic instruction alone — the more specific
 the spatial description, the fewer compositing glitches Flow produces.
+
+### Direction/orientation specificity checklist
+
+Beyond architectural clipping, AI video models frequently get *directional*
+details wrong: a character's body/gaze facing the wrong way relative to
+where they're walking or looking, an entrance/exit staged so the character
+appears to be already on the wrong side, hands interacting with an object
+from an anatomically implausible angle, or two things happening in the
+wrong order. There is no schema field for this and there shouldn't be one —
+Flow reads prose, not structured JSON, so the fix is writing the *existing*
+fields (`visualDescription`, `composition.*`, `motionPrompt`,
+`transition.*`) more specifically, not inventing new ones the compiler
+would have to be taught to weave into the prompt. When a scene involves any
+of the following, spell it out concretely instead of leaving it implicit:
+
+- **Body/gaze orientation relative to the action** — if a character is
+  walking toward, looking at, or reaching for something, say so explicitly
+  ("facing the counter, her gaze on the cutting board" beats leaving
+  orientation to be inferred).
+- **Entrance/exit staging** — which side of a doorway/threshold a character
+  is on, and when a reveal happens, matters for coherence. **But see the
+  doorway/threshold case study above first**: staging the literal
+  moment-of-reveal at a close doorway shot is a confirmed content-policy
+  trigger, independent of how carefully the physical logic is described. A
+  wide shot with the character already a few steps past the threshold sides
+  with the *safer* option, not the more literal one, whenever the two
+  conflict.
+- **Hand/object interaction** — which hand, what it grips, which direction
+  it moves (e.g. "grips the kettle handle, tips it so the stream pours from
+  the spout into the cup" beats "pours tea").
+- **Action sequencing** — when a scene has more than one beat, order them
+  explicitly in `motionPrompt` ("first... then... finally") rather than
+  listing simultaneous-sounding actions that could be generated out of
+  order.
+
+This is a specificity upgrade to authoring quality, not a validation rule —
+`StoryCompiler.lint()` doesn't (and shouldn't) try to parse prose for
+missing orientation detail; this is the author's (Claude's) judgment call
+each time a scene is written.
 
 ## Final video composition (`pnpm ghibli compose`)
 

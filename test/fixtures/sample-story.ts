@@ -82,6 +82,7 @@ function baseScene(overrides: Partial<Scene> & Pick<Scene, 'sceneNumber' | 'loca
     visualDescription: 'placeholder visual description of the shot',
     continuity: { timeOfDay: 'afternoon', weather: 'rain', activeProps: [], characterState: 'calm' },
     negativeConstraints: [],
+    mustHappen: [],
     motionPrompt: 'placeholder supporting motion detail',
     dialogue: [],
     asmr: [],

@@ -394,6 +394,10 @@ export class StoryCompiler {
       ].join('\n')
     );
 
+    if (scene.mustHappen.length > 0) {
+      parts.push([`[MUST HAPPEN]`, ...scene.mustHappen.map((m) => `- ${m}`)].join('\n'));
+    }
+
     const negatives = [
       'Zero character morphing, zero clothing recoloring or outfit redesign, zero facial alteration, zero architectural distortion.',
       'Do NOT redesign or replace established characters or locations.',
@@ -416,6 +420,21 @@ export class StoryCompiler {
           `- Characters must remain clearly and fully separated from architectural or environmental elements — no overlapping, merging, or clipping through windows, glass panes, door frames, railings, walls, or furniture.`,
           `- If a character is positioned near a window, doorway, or railing, they must stand naturally in front of or beside it with a visible gap or clear boundary — never blended into or bisected by it.`,
           `- Any cropping of a character must be an intentional consequence of the stated shot type (e.g. a close-up), never an unintended truncation or a body part missing from the frame.`,
+        ].join('\n')
+      );
+
+      // Standing safeguard against wrong body/gaze orientation and
+      // impossible hand-object contact — a class of defect distinct from
+      // compositing glitches: the character is fully separated from the
+      // architecture but still facing/reaching the wrong way relative to
+      // what the scene describes them doing.
+      parts.push(
+        [
+          `[DIRECTION & ORIENTATION]`,
+          `- Each character's body and head orientation must match their described action: if they are described as looking at a person or object, their head and eyes must be turned toward it, not toward camera or away by default.`,
+          `- If a character is described as moving toward a destination, their torso must face toward that destination, not away from it, for the duration of that movement.`,
+          `- A hand described as gripping, holding, or touching something must be posed anatomically around that exact object — fingers wrapped naturally to its shape, never floating beside it or passing through it.`,
+          `- Do not mirror or flip an established character's facing side, dominant hand, or the side of an accessory (e.g. which shoulder a bag hangs from) without the scene explicitly describing that change.`,
         ].join('\n')
       );
     }
@@ -441,6 +460,20 @@ export class StoryCompiler {
         `1. Opens on: ${scene.transition.currentSceneOpening}`,
         `2. Then: ${scene.transition.currentSceneAction}`,
         `3. Concludes on: ${scene.transition.currentSceneEnding}`,
+      ].join('\n')
+    );
+
+    // Standing safeguard against teleportation, reversed/skipped actions, and
+    // walking through physical barriers — distinct from PACING CONTINUITY
+    // (which is about speed) and from CHARACTER LOCK (which is about
+    // appearance): this is about the clip's own internal physical logic.
+    parts.push(
+      [
+        `MOTION CONTINUITY:`,
+        `- The character's position, orientation, and any held object at the very first frame must exactly match the provided keyframe image — no repositioning, teleporting, or object changes before motion begins.`,
+        `- Movement must proceed continuously in the stated direction; do not reverse, snap backward, or jump between positions.`,
+        `- A closed door, wall, or other physical barrier blocks passage until it is explicitly shown opening — a character must not appear on its far side beforehand.`,
+        `- Perform the numbered PRIMARY MOTION steps in that exact order — do not skip ahead to a later step before the current one completes.`,
       ].join('\n')
     );
 

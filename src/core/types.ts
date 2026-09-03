@@ -138,6 +138,17 @@ export const SceneSchema = z.object({
   transition: SceneTransitionSchema,
   continuity: SceneContinuitySchema,
   negativeConstraints: z.array(z.string()).default([]),
+  /**
+   * Positive counterpart to negativeConstraints — explicit beats that MUST
+   * be visible in the frame (e.g. "the door is fully closed when Yuki
+   * knocks", "Yuki's body faces the doorway, not the valley"). Optional:
+   * most scenes convey this fine through visualDescription/motionPrompt
+   * prose; reach for this when a specific physical/spatial detail is easy
+   * for the model to get backwards and worth stating as its own explicit
+   * line rather than folding into a paragraph. Compiled into a `[MUST
+   * HAPPEN]` block symmetric with `[NEGATIVE CONTINUITY CONSTRAINTS]`.
+   */
+  mustHappen: z.array(z.string()).default([]),
   motionPrompt: z.string().min(1, 'Motion prompt required'),
   /**
    * Ordered list of who-says-what in this scene — supports several characters

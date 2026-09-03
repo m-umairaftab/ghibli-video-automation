@@ -125,6 +125,42 @@ describe('StoryCompiler prompt compilation', () => {
     expect(imagePrompt).not.toContain('[COMPOSITION INTEGRITY]');
   });
 
+  it('includes a DIRECTION & ORIENTATION guard (body/gaze/hand-object) for scenes with characters', () => {
+    const scene = story.scenes.find((s) => s.characterIds.length > 0)!;
+    const imagePrompt = StoryCompiler.compileImagePrompt(scene, story, charRegistry, locRegistry);
+    expect(imagePrompt).toContain('[DIRECTION & ORIENTATION]');
+    expect(imagePrompt).toContain('head and eyes must be turned toward it');
+  });
+
+  it('omits the DIRECTION & ORIENTATION guard for scenes with no characters', () => {
+    const scene = story.scenes.find((s) => s.characterIds.length === 0)!;
+    const imagePrompt = StoryCompiler.compileImagePrompt(scene, story, charRegistry, locRegistry);
+    expect(imagePrompt).not.toContain('[DIRECTION & ORIENTATION]');
+  });
+
+  it('compiles authored mustHappen beats into a MUST HAPPEN block', () => {
+    const scenes = buildSampleScenes();
+    scenes[1] = { ...scenes[1], mustHappen: ['The door is fully closed before Hana knocks.'] };
+    const imagePrompt = StoryCompiler.compileImagePrompt(scenes[1], { ...story, scenes }, charRegistry, locRegistry);
+    expect(imagePrompt).toContain('[MUST HAPPEN]');
+    expect(imagePrompt).toContain('The door is fully closed before Hana knocks.');
+  });
+
+  it('omits the MUST HAPPEN block when mustHappen is empty', () => {
+    const scene = story.scenes[0];
+    const imagePrompt = StoryCompiler.compileImagePrompt(scene, story, charRegistry, locRegistry);
+    expect(imagePrompt).not.toContain('[MUST HAPPEN]');
+  });
+
+  it('includes a MOTION CONTINUITY guard against teleportation/reversed actions/barrier-skipping in every video prompt', () => {
+    story.scenes.forEach((scene) => {
+      const videoPrompt = StoryCompiler.compileVideoPrompt(scene, charRegistry);
+      expect(videoPrompt).toContain('MOTION CONTINUITY');
+      expect(videoPrompt).toContain('teleporting');
+      expect(videoPrompt).toContain('physical barrier blocks passage');
+    });
+  });
+
   it('forbids rendered text / non-Latin script in every scene image prompt', () => {
     story.scenes.forEach((scene) => {
       const imagePrompt = StoryCompiler.compileImagePrompt(scene, story, charRegistry, locRegistry);
