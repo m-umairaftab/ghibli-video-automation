@@ -497,6 +497,8 @@ export class FlowImageGenerator {
 
     // 1. Open the "+" media picker next to the composer.
     const addSelectors = [
+      'button[aria-label*="add ingredients" i]', // current Flow UI (2026-09): "Add ingredients to the prompt box"
+      'button.add-menu-trigger',
       'button:has(i:text-is("add_2"))',
       'button:has(i:text-is("add"))',
       'button[aria-label*="add media" i]',
@@ -526,19 +528,33 @@ export class FlowImageGenerator {
       }
     }
     if (!filesSet) {
-      const uploadBtn = page.locator('button:has-text("Upload media"), [role="menuitem"]:has-text("Upload media"), text="Upload media"').first();
-      if (await uploadBtn.isVisible().catch(() => false)) {
+      // Deliberately separate locators, tried in order — NOT one comma-joined
+      // selector with .first(). Flow's "Upload media" label is nested
+      // (<button><span class="mdc-button__label"><span class="upload-container">
+      // <mat-icon>...<span class="upload-text">Upload media</span></span></span></button>),
+      // and combining `button:has-text(...)` with a bare `text="Upload media"`
+      // alternative let `.first()` resolve to that innermost <span> instead of
+      // the actual clickable <button> — clicking the span didn't reliably
+      // trigger the file chooser, so this silently no-op'd.
+      const uploadSelectors = [
+        'button:has-text("Upload media")',
+        '[role="menuitem"]:has-text("Upload media")',
+      ];
+      for (const selector of uploadSelectors) {
+        const uploadBtn = page.locator(selector).first();
+        if (!(await uploadBtn.isVisible().catch(() => false))) continue;
         try {
           const [chooser] = await Promise.all([
             page.waitForEvent('filechooser', { timeout: 6000 }),
-            uploadBtn.click().catch(() => {}),
+            uploadBtn.click(),
           ]);
           if (chooser) {
             await chooser.setFiles(validPaths);
             filesSet = true;
+            break;
           }
         } catch {
-          // continue
+          // try the next selector
         }
       }
     }
@@ -549,18 +565,35 @@ export class FlowImageGenerator {
       return;
     }
 
-    // 3. Let the upload settle, then confirm with "Add to Prompt".
-    await page.waitForTimeout(4000);
+    // 3. A first-upload-ever "Rights to use this image" consent dialog can
+    //    block the picker underneath it — dismiss it before looking for
+    //    "Add to Prompt", or that click silently no-ops behind the overlay.
+    await page.waitForTimeout(2000);
+    const agreeBtn = page.locator('button:has-text("I agree")').first();
+    if (await agreeBtn.isVisible().catch(() => false)) {
+      await agreeBtn.click().catch(() => {});
+      await page.waitForTimeout(1000);
+    }
+
+    // 4. Let the upload settle, then confirm with "Add to Prompt".
+    await page.waitForTimeout(2000);
     const addToPrompt = page
       .locator('button:has-text("Add to Prompt"), button:has-text("Add to prompt"), button:has-text("Insert")')
       .first();
+    let confirmed = false;
     if (await addToPrompt.isVisible().catch(() => false)) {
       await addToPrompt.click().catch(() => {});
       await page.waitForTimeout(2000);
+      confirmed = true;
     } else {
       await page.keyboard.press('Escape').catch(() => {});
     }
-    console.log(chalk.green(`✓ ${validPaths.length} image(s) attached to the prompt.`));
+
+    if (confirmed) {
+      console.log(chalk.green(`✓ ${validPaths.length} image(s) attached to the prompt.`));
+    } else {
+      console.log(chalk.yellow('⚠️  Uploaded the file but never found an "Add to Prompt" control to confirm — the reference may not actually be attached.'));
+    }
     await page.waitForTimeout(1500);
   }
 

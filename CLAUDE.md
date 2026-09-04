@@ -125,12 +125,57 @@ accumulates every generation in the project. The driver
     works same-origin (a genuinely cross-origin image without CORS taints
     the canvas; that's caught and falls through to a clear error, not a
     crash).
+- **`attachReferenceImages`'s picker/upload selectors were also stale — a
+  real, live-blocking bug (not just cosmetic), fixed 2026-09-04.** A scene's
+  image-to-video call needs its own just-generated keyframe attached, or the
+  assistant has nothing to animate and hard-fails ("I don't have a valid ID
+  for the image you've attached" — confirmed via an error screenshot, no
+  credits charged for that failure). Three compounding causes, all in the "+"
+  picker flow:
+  1. The "+" button's icon is no longer inside a nested `<i>` element — it's
+     now identified by `aria-label="Add ingredients to the prompt box"`
+     (class `add-menu-trigger`). Added to `addSelectors` (image-generator.ts)
+     and the shared `FLOW_SELECTORS.input.attachMediaButton` (selectors.ts).
+  2. The "Upload media" control's label is nested (`<button><span
+     class="mdc-button__label">…<span class="upload-text">Upload
+     media</span></span></button>`) — the old selector combined
+     `button:has-text("Upload media")` with a bare `text="Upload media"`
+     alternative in one comma-joined locator, and `.first()` could resolve to
+     that innermost `<span>` instead of the actual `<button>`; clicking the
+     span didn't reliably fire the file chooser. Fixed by trying separate
+     locators in order, not one unioned selector.
+  3. A first-ever upload triggers a **"Rights to use this image" consent
+     dialog** ("I agree"/"Cancel") that the code never dismissed, silently
+     blocking the "Add to Prompt" button behind it while the function still
+     logged success unconditionally. Fixed: dismiss "I agree" if present
+     before looking for "Add to Prompt", and only log success when that
+     button was actually found and clicked (an honest warning otherwise,
+     rather than a false "attached" claim).
+  All three verified live (browser navigated to the project's own persisted
+  workspace, `attachReferenceImages` called directly, confirmed via a real
+  attached-file chip in the composer) **without spending a generation call**
+  — attaching a file to the composer costs nothing; only submitting the
+  prompt does.
 - **`Confirm before generating = Never` is a supported automation assumption.**
   `FlowImageGenerator.configureAgent` sets it once per process (and selects the
   video model). This spends the plan's *included* allowance and is **not** a
   credit purchase; `verifyNoBillingModals` remains the hard guard and
   `handleAssistantApproval` (which also calls `verifyNoBillingModals` first, and
   prefers "Approve, do not ask again") is the fallback for a stray confirm.
+  - **Known open issue, not yet root-caused (2026-09-04):** on `sakura-village`,
+    `configureAgent`'s `tune`/settings-button lookup logged "Agent-settings
+    button not found" on the very first character (panel not open yet, so
+    nothing to find), then apparently succeeded silently afterward — yet a
+    scene's *video* generation still needed 100+ individual
+    `handleAssistantApproval` clicks to get through a single "Approve this
+    generation, costing N credits?" prompt loop. Working theory, unconfirmed:
+    video generation may gate on a separate "confirm" toggle from images
+    (different cost, `configureAgent` may only be reaching the image-scoped
+    one). Not currently blocking — the fallback approval loop does eventually
+    get through — but burns a large chunk of the 600s video timeout on
+    repeated clicking rather than generation, real timeout risk on a slower
+    generation. Needs a live DOM inspection of the video-generation settings
+    surface specifically (not yet done) before attempting a fix.
 - **A missing "New session" control is a supported degraded mode**, not a
   failure. `startFreshSession` does one deterministic check after
   `openAssistantPanel` has confirmed the panel is hydrated; if the control isn't

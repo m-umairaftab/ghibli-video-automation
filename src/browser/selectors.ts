@@ -90,6 +90,8 @@ export const FLOW_SELECTORS = {
     // still works either way since it falls back to a direct file-input
     // lookup, but should still prefer the correct control.
     attachMediaButton: [
+      'button[aria-label*="add ingredients" i]', // current Flow UI (2026-09): "Add ingredients to the prompt box"
+      'button.add-menu-trigger',
       'button[aria-label*="Add media" i]',
       'button[aria-label*="Attach" i]',
       'button:has(i:text-is("add_2"))',
