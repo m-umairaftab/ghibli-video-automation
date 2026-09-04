@@ -176,6 +176,31 @@ accumulates every generation in the project. The driver
     repeated clicking rather than generation, real timeout risk on a slower
     generation. Needs a live DOM inspection of the video-generation settings
     surface specifically (not yet done) before attempting a fix.
+- **A scene that fails on a plain generation timeout no longer stops the
+  whole `scenes` run** (added 2026-09-04, `lantern-lake` scene 2 — confirmed
+  live: Flow's own chat panel said a video "has been scheduled and is
+  waiting in the queue... check back in a few minutes," and a direct,
+  no-cost re-fetch of that exact asset URL several minutes later still
+  returned `content-type: image/jpeg` — the render was still genuinely
+  queued server-side, not a script bug). `waitForNewImageAsset`'s final
+  "no new asset appeared" throw and `generateVideoFromImage`'s "could not
+  download a playable video from N candidate(s)" throw are both
+  `FlowGenerationTimeoutError` (`src/flow/errors.ts`) — the ONLY two throw
+  sites treated this way. `ScenePipelineRunner`'s per-scene catch
+  (`src/pipeline/scene-pipeline.ts`) only `break`s the run for every other
+  error (content-policy block, billing paywall, post-generation validation
+  failure, the "assistant replied with text but no image after 2 nudges"
+  case) — those need the author's attention before more credits are spent
+  chasing the same cause. A timeout is transient and scene-local (the next
+  scene's generation doesn't depend on the failed one's asset existing), so
+  the run marks that one scene `FAILED` and continues; retry it alone later
+  with `--only <n> --force`. Covered by
+  `test/scene-pipeline.test.ts`'s "timeout-vs-other-failure continuation
+  behavior" tests — don't convert a new throw site to
+  `FlowGenerationTimeoutError` without being sure it's a pure "ran out of
+  time, nothing else identifiable happened" case, not a disguised
+  content/billing/validation problem that would just repeat on every
+  subsequent scene too.
 - **A missing "New session" control is a supported degraded mode**, not a
   failure. `startFreshSession` does one deterministic check after
   `openAssistantPanel` has confirmed the panel is hydrated; if the control isn't

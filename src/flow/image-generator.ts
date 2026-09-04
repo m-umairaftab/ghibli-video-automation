@@ -7,6 +7,7 @@ import { FLOW_SELECTORS } from '../browser/selectors.js';
 import { HumanInteraction } from '../browser/human-interaction.js';
 import { videoModelLabel } from '../core/config.js';
 import { FlowClient } from './client.js';
+import { FlowGenerationTimeoutError } from './errors.js';
 
 export interface GenerationOptions {
   outputPath: string;
@@ -507,7 +508,7 @@ export class FlowImageGenerator {
     // root-caused from the log instead of guessed at.
     console.log(chalk.gray(`Diagnostics - ${finalVisible.length} visible image src(s) on page at timeout: ${finalVisible.slice(0, 10).join(' | ')}`));
 
-    throw new Error(
+    throw new FlowGenerationTimeoutError(
       `No new generated image asset appeared after ${timeout / 1000}s at ${page.url()}` +
         `${sawBusy ? ' (generation started but never surfaced an asset)' : ' (assistant may have only replied with text)'}.`
     );

@@ -3,6 +3,7 @@ import * as path from 'path';
 import { Page } from 'playwright';
 import chalk from 'chalk';
 import { FlowImageGenerator } from './image-generator.js';
+import { FlowGenerationTimeoutError } from './errors.js';
 
 export interface VideoGenerationOptions {
   imagePath: string;
@@ -203,7 +204,7 @@ export class FlowVideoGenerator {
     }
 
     if (!saved) {
-      throw new Error(
+      throw new FlowGenerationTimeoutError(
         `Generated a Flow asset but could not download a playable video from ${totalCandidates} candidate(s) at ${page.url()}.`
       );
     }

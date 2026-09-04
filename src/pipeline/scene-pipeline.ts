@@ -11,6 +11,7 @@ import { StoryCompiler } from '../story/compiler.js';
 import { applyCompileResult } from './apply-compile.js';
 import { ensureBrowserSession, resetWorkspaceForNext } from './browser-session.js';
 import { Scene, Story } from '../core/types.js';
+import { FlowGenerationTimeoutError } from '../flow/errors.js';
 import {
   DEFAULT_FLOW_URL,
   DEFAULT_IMAGE_TIMEOUT_MS,
@@ -361,7 +362,21 @@ export class ScenePipelineRunner {
           if (page) await this.browserManager.captureErrorScreenshot(page, logsDir, `scene-${n}-failure`);
           hasFailure = true;
           failureError = `Scene ${n} failed: ${sceneErr.message}`;
-          break; // Sequential — do not run subsequent scenes past a failure.
+          // A plain generation timeout (Flow accepted the request and may
+          // still be rendering/queued server-side, but nothing playable
+          // showed up in our wait window) is transient and scene-local — the
+          // NEXT scene's generation doesn't depend on this one's asset
+          // existing, so keep going rather than losing an entire multi-scene
+          // run to one slow render. Any other failure (content-policy block,
+          // billing modal, post-generation validation failure) needs the
+          // author's attention before more credits are spent chasing the
+          // same root cause, so those still stop the run.
+          if (!(sceneErr instanceof FlowGenerationTimeoutError)) {
+            break; // Sequential — do not run subsequent scenes past a non-timeout failure.
+          }
+          console.log(
+            chalk.yellow(`⏭️  Scene ${n} timed out waiting for Flow — continuing to the next scene. Retry it later with --only ${n} --force.`)
+          );
         }
 
         // Deliberately OUTSIDE the try/catch above: this used to sit inside
