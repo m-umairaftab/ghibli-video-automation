@@ -400,10 +400,19 @@ export class FlowImageGenerator {
     let stableChecks = 0;
     let sawBusy = false;
     let idleSinceMs = Date.now();
+    // Flow doesn't remove/disable the "Approve this generation, costing N
+    // credits?" prompt from the DOM once it's been actioned — left
+    // unguarded, handleAssistantApproval matched and re-clicked the SAME
+    // already-resolved button on every ~2.5s poll for the rest of the
+    // (up to 600s) wait. One generation request needs at most one approval;
+    // stop looking for one after the first successful click.
+    let approved = false;
 
     while (Date.now() - startTime < timeout) {
       await this.verifyNoBillingModals(page);
-      await this.handleAssistantApproval(page);
+      if (!approved) {
+        approved = await this.handleAssistantApproval(page);
+      }
 
       for (const selector of FLOW_SELECTORS.chat.declineText) {
         const el = page.locator(selector).first();
