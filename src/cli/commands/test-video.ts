@@ -2,11 +2,13 @@ import * as path from 'path';
 import * as fs from 'fs';
 import chalk from 'chalk';
 import { FlowClient } from '../../flow/client.js';
+import { resolveBrowserEngine } from '../shared.js';
 
 export interface TestVideoOptions {
   debug?: boolean;
   image?: string;
   prompt?: string;
+  browser?: string;
 }
 
 export async function testVideoCommand(options: TestVideoOptions = {}) {
@@ -32,7 +34,7 @@ export async function testVideoCommand(options: TestVideoOptions = {}) {
   }
 
   const client = new FlowClient({
-    profileDir: './.browser-profile',
+    browserEngine: resolveBrowserEngine(options.browser),
     headless: false,
     debug: options.debug,
   });

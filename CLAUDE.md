@@ -13,6 +13,73 @@ Playwright browser automation (never a paid API).
 - **Never auto-attach a previous scene's image as a visual reference to the next scene.** This was tried in an earlier version and caused the model to copy the previous shot's composition instead of following the new scene's text. Reference images attached to a generation call must only be: (a) the master reference of each character in the scene, (b) the master reference of the scene's location. Nothing else, resolved live from `pipeline-state.json` at generation time — never baked into `story.json`.
 - **Never delete Flow-side assets.** Old/inert media in the persistent Flow project (superseded references, earlier experiments, JP-label or policy-rejected outputs) is left in place. There is no "trash asset" / "delete project" automation and there must not be — extraction is by before/after asset-id diff, so stale canvas assets are harmless.
 
+## Browser engine choice (`-b, --browser <chrome|safari>`)
+
+Every browser-touching command (`references`, `scenes`, `run`, `character`,
+`location`, `test-flow`, `test-video`) accepts `-b, --browser <chrome|safari>`
+(default `chrome`), plumbed through `BrowserManager` in
+`src/browser/context.ts`:
+
+- **`chrome`** drives the real, system-installed Google Chrome via
+  Playwright's `channel: 'chrome'` — unchanged original behavior.
+- **`safari`** drives **Playwright's bundled WebKit build** (Safari's
+  rendering engine) via `webkit.launchPersistentContext` — added because the
+  system Chrome install started hitting launch/runtime issues. This is
+  **not** the actual Safari.app: Playwright has no persistent-profile
+  automation path for real Safari (that requires Apple's separate
+  `safaridriver`/WebDriver stack, a different automation library entirely,
+  with no headless mode and weaker download/frame handling). "Safari" here
+  means "Safari's engine, driven by Playwright," which keeps the entire
+  existing Playwright-based `src/flow/*.ts` driver code working unchanged —
+  Playwright's Page/Locator/Frame API is identical across engines.
+- Each engine gets its **own persistent profile directory**
+  (`.browser-profile` for chrome, `.browser-profile-safari` for safari — see
+  `DEFAULT_PROFILE_DIR_BY_ENGINE`), so switching engines never touches the
+  other engine's login/session state — sign into Google Flow separately in
+  each the first time you use it.
+- One-time setup to use `--browser safari`: `npx playwright install webkit`
+  (downloads Playwright's WebKit binary; not needed for `chrome`, which uses
+  the already-installed system browser).
+- **`--browser safari` (WebKit) is conclusively, permanently unusable for
+  Google sign-in — confirmed twice, 2026-09-04, `sakura-village`.** Both
+  attempts hit `accounts.google.com/v3/signin/rejected` showing an explicit
+  **"Couldn't sign you in — This browser or app may not be secure. Try using
+  a different browser."** — Google's standard, deliberate block against
+  automated/embedded browsers (the browser tab title even read "Playwright:
+  Couldn't sign you in"). This is Google's own policy, not a bug in this
+  codebase — do not retry `--browser safari` for any command needing a fresh
+  login, and do not attempt to spoof/work around it (out of scope, evades
+  Google's bot detection). `chrome` is the only viable engine for
+  authentication.
+- **Separately, `chrome` hit a *different*, unrelated Google rejection that
+  same day: "Can't sign in — Request canceled"** (no "browser not secure"
+  wording) — reproduced even in a completely non-automated Chrome window
+  (`open -na "Google Chrome" --args --user-data-dir=...`, zero Playwright/CDP)
+  and even on the user's own everyday/trusted browser with its default
+  profile. This is a **Google account-level temporary lockout**, most likely
+  triggered by that day's many rapid "new device"-looking sign-in attempts
+  (including the WebKit ones above) — nothing to do with Chrome or this
+  codebase, and distinct from the WebKit block (different message, different
+  cause). Lesson: don't assume every sign-in rejection is a browser-engine
+  problem — confirm (ask the user) whether a completely ordinary,
+  already-trusted device can sign into the same account right now; if it
+  can't either, it's a Google account issue to resolve via
+  `myaccount.google.com`/account recovery, not a code fix. Before resuming
+  Flow work on `chrome`, confirm this lockout has actually cleared.
+- **Rejected fix, do not re-implement: pointing automation at the user's real,
+  already-logged-in personal Chrome profile.** A `-P, --profile-dir <path>`
+  CLI flag was built (2026-09-04) to let `BrowserManager` target any existing
+  profile directory instead of the dedicated `.browser-profile`, specifically
+  so it could reuse an already-authenticated real Chrome profile (found via
+  `~/Library/Application Support/Google/Chrome/Local State`'s
+  `profile.info_cache`, mapping folder name → account email) rather than
+  attempt a fresh interactive login. **The user explicitly declined this and
+  asked for it to be removed** — they do not want automation touching their
+  real personal Google account/profile, even read-only session reuse. Fully
+  reverted the same session (CLI flag, all `profileDir` CLI plumbing). Do not
+  propose this approach again; the dedicated per-engine profile directories
+  above remain the only sanctioned browser profiles for this project.
+
 ## Google Flow is a conversational assistant (as of 2026-09)
 
 The old "type into the prompt bar → click Generate → get 4 variations" ImageFX

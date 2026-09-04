@@ -1,15 +1,21 @@
 import chalk from 'chalk';
 import { MasterReferenceGenerator } from '../../pipeline/master-reference-generator.js';
+import { resolveBrowserEngine } from '../shared.js';
 
 export interface ReferencesOptions {
   project: string;
   only?: string;
   force?: boolean;
   debug?: boolean;
+  browser?: string;
 }
 
 export async function referencesCommand(options: ReferencesOptions): Promise<void> {
-  const generator = new MasterReferenceGenerator({ projectId: options.project, debug: options.debug });
+  const generator = new MasterReferenceGenerator({
+    projectId: options.project,
+    debug: options.debug,
+    browserEngine: resolveBrowserEngine(options.browser),
+  });
   const result = await generator.generate({
     only: options.only ? options.only.split(',').map((s) => s.trim()).filter(Boolean) : undefined,
     force: options.force,

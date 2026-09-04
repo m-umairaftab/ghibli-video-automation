@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import chalk from 'chalk';
-import { BrowserManager } from '../browser/context.js';
+import { BrowserManager, BrowserEngine } from '../browser/context.js';
 import { FlowImageGenerator } from '../flow/image-generator.js';
 import { ProjectStore } from '../storage/project-store.js';
 import { MediaValidator } from './validator.js';
@@ -18,6 +18,7 @@ export interface MasterReferenceGeneratorOptions {
   /** Override the `projects/` base directory (tests point this at a temp dir). */
   projectsDir?: string;
   profileDir?: string;
+  browserEngine?: BrowserEngine;
   flowUrl?: string;
   headless?: boolean;
   debug?: boolean;
@@ -81,7 +82,7 @@ export class MasterReferenceGenerator {
   constructor(options: MasterReferenceGeneratorOptions) {
     this.projectId = options.projectId;
     this.projectStore = new ProjectStore(options.projectsDir);
-    this.browserManager = new BrowserManager(options.profileDir || './.browser-profile');
+    this.browserManager = new BrowserManager(options.profileDir, options.browserEngine);
     this.flowUrl = options.flowUrl || DEFAULT_FLOW_URL;
     this.headless = options.headless ?? false;
     this.debug = options.debug ?? false;
@@ -318,6 +319,7 @@ export class MasterReferenceGenerator {
           console.error(chalk.bold.red(`❌ Failed to generate reference for ${target.name}: ${genErr.message}`));
           statusUpdate(target.id, { status: 'FAILED', error: genErr.message });
           items.push({ id: target.id, name: target.name, type: target.type, path: target.outputPath, status: 'FAILED', sizeBytes: 0, error: genErr.message });
+          if (page) await this.browserManager.captureErrorScreenshot(page, logsDir, `reference-${target.id}-failure`);
           hasError = true;
           errorMessage = genErr.message;
           break;

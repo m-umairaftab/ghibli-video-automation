@@ -1,5 +1,6 @@
 import chalk from 'chalk';
 import { ScenePipelineRunner } from '../../pipeline/scene-pipeline.js';
+import { resolveBrowserEngine } from '../shared.js';
 
 export interface ScenesOptions {
   project: string;
@@ -7,10 +8,15 @@ export interface ScenesOptions {
   from?: string;
   force?: boolean;
   debug?: boolean;
+  browser?: string;
 }
 
 export async function scenesCommand(options: ScenesOptions): Promise<void> {
-  const runner = new ScenePipelineRunner({ projectId: options.project, debug: options.debug });
+  const runner = new ScenePipelineRunner({
+    projectId: options.project,
+    debug: options.debug,
+    browserEngine: resolveBrowserEngine(options.browser),
+  });
 
   let result;
   try {

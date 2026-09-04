@@ -1,7 +1,7 @@
 import * as readline from 'readline';
 import { Page } from 'playwright';
 import chalk from 'chalk';
-import { BrowserManager } from '../browser/context.js';
+import { BrowserManager, BrowserEngine } from '../browser/context.js';
 import { FLOW_SELECTORS } from '../browser/selectors.js';
 import { HumanInteraction } from '../browser/human-interaction.js';
 import { FlowImageGenerator } from './image-generator.js';
@@ -9,6 +9,7 @@ import { FlowVideoGenerator } from './video-generator.js';
 
 export interface FlowClientConfig {
   profileDir?: string;
+  browserEngine?: BrowserEngine;
   flowUrl?: string;
   headless?: boolean;
   debug?: boolean;
@@ -21,7 +22,7 @@ export class FlowClient {
   private debug: boolean;
 
   constructor(config: FlowClientConfig = {}) {
-    this.browserManager = new BrowserManager(config.profileDir || './.browser-profile');
+    this.browserManager = new BrowserManager(config.profileDir, config.browserEngine);
     this.flowUrl = config.flowUrl || 'https://labs.google/fx/tools/flow';
     this.headless = config.headless ?? false;
     this.debug = config.debug ?? false;
@@ -151,8 +152,9 @@ export class FlowClient {
     console.log(chalk.yellow('⏳ Checking Google account authentication status...'));
 
     if (await FlowClient.isAuthPage(page)) {
+      const windowLabel = this.browserManager.getEngine() === 'safari' ? 'Safari-engine (WebKit)' : 'Chrome';
       await HumanInteraction.waitForUserConfirmation(
-        'Google sign-in required to continue.\nPlease log into your Google account in the opened Chrome window, complete 2FA if prompted, and wait for the Flow workspace to load.'
+        `Google sign-in required to continue.\nPlease log into your Google account in the opened ${windowLabel} window, complete 2FA if prompted, and wait for the Flow workspace to load.`
       );
       await page.waitForLoadState('domcontentloaded').catch(() => {});
       await page.waitForTimeout(3000);

@@ -1,7 +1,23 @@
 import * as path from 'path';
 import * as fs from 'fs';
-import { chromium, BrowserContext, Page } from 'playwright';
+import { chromium, webkit, BrowserContext, Page } from 'playwright';
 import chalk from 'chalk';
+
+/**
+ * 'chrome' drives the real, system-installed Google Chrome (via Playwright's
+ * `channel: 'chrome'`). 'safari' drives Playwright's bundled WebKit build —
+ * the same rendering engine Safari uses — NOT the actual Safari.app; Playwright
+ * has no persistent-profile automation path for real Safari (that would
+ * require Apple's separate safaridriver/WebDriver stack). Each engine gets
+ * its own persistent profile directory so switching never touches the other
+ * engine's login/session state.
+ */
+export type BrowserEngine = 'chrome' | 'safari';
+
+export const DEFAULT_PROFILE_DIR_BY_ENGINE: Record<BrowserEngine, string> = {
+  chrome: './.browser-profile',
+  safari: './.browser-profile-safari',
+};
 
 export interface BrowserContextOptions {
   headless?: boolean;
@@ -12,13 +28,19 @@ export interface BrowserContextOptions {
 export class BrowserManager {
   private context: BrowserContext | null = null;
   private profileDir: string;
+  private engine: BrowserEngine;
 
-  constructor(profileDir = './.browser-profile') {
-    this.profileDir = path.resolve(process.cwd(), profileDir);
+  constructor(profileDir?: string, engine: BrowserEngine = 'chrome') {
+    this.engine = engine;
+    this.profileDir = path.resolve(process.cwd(), profileDir || DEFAULT_PROFILE_DIR_BY_ENGINE[engine]);
   }
 
   public getProfileDir(): string {
     return this.profileDir;
+  }
+
+  public getEngine(): BrowserEngine {
+    return this.engine;
   }
 
   public async launch(options: BrowserContextOptions = {}): Promise<BrowserContext> {
@@ -27,20 +49,29 @@ export class BrowserManager {
     }
 
     const isHeadless = options.headless ?? false; // Default to headed for user visibility
+    const viewport = options.viewport || { width: 1440, height: 900 };
 
-    console.log(chalk.gray(`Launching persistent Chrome context from: ${this.profileDir}`));
-
-    this.context = await chromium.launchPersistentContext(this.profileDir, {
-      headless: isHeadless,
-      channel: 'chrome',
-      viewport: options.viewport || { width: 1440, height: 900 },
-      args: [
-        '--no-first-run',
-        '--no-default-browser-check',
-        '--disable-blink-features=AutomationControlled',
-      ],
-      acceptDownloads: true,
-    });
+    if (this.engine === 'safari') {
+      console.log(chalk.gray(`Launching persistent Safari-engine (WebKit) context from: ${this.profileDir}`));
+      this.context = await webkit.launchPersistentContext(this.profileDir, {
+        headless: isHeadless,
+        viewport,
+        acceptDownloads: true,
+      });
+    } else {
+      console.log(chalk.gray(`Launching persistent Chrome context from: ${this.profileDir}`));
+      this.context = await chromium.launchPersistentContext(this.profileDir, {
+        headless: isHeadless,
+        channel: 'chrome',
+        viewport,
+        args: [
+          '--no-first-run',
+          '--no-default-browser-check',
+          '--disable-blink-features=AutomationControlled',
+        ],
+        acceptDownloads: true,
+      });
+    }
 
     return this.context;
   }

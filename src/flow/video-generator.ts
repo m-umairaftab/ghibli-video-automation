@@ -53,7 +53,7 @@ export class FlowVideoGenerator {
     console.log(chalk.gray(`Target:   ~${durationSeconds}s`));
 
     // 1. Workspace + fresh session (context isolation).
-    const flowWorkspaceUrl = await FlowImageGenerator.enterCreationWorkspace(page, options.flowWorkspaceUrl);
+    const flowWorkspaceUrl = await FlowImageGenerator.enterCreationWorkspace(page, options.flowWorkspaceUrl, options.debug);
     await FlowImageGenerator.verifyNoBillingModals(page);
     await FlowImageGenerator.configureAgent(page, { videoModel: options.model });
     await FlowImageGenerator.openAssistantPanel(page);

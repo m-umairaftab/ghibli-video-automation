@@ -8,7 +8,7 @@ export class HumanInteraction {
   public static async waitForUserConfirmation(message: string): Promise<void> {
     console.log('\n' + chalk.yellow.bold('⚠️  HUMAN INTERACTION REQUIRED:'));
     console.log(chalk.yellow(message));
-    console.log(chalk.cyan('👉 Please complete the action in the opened Chrome window.'));
+    console.log(chalk.cyan('👉 Please complete the action in the opened browser window.'));
     console.log(chalk.bold('Press [ENTER] here once you have finished to continue...'));
 
     const rl = readline.createInterface({

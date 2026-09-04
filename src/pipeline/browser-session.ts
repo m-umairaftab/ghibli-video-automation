@@ -26,6 +26,7 @@ export async function ensureBrowserSession(browserManager: BrowserManager, optio
 
   const flowClient = new FlowClient({
     profileDir: browserManager.getProfileDir(),
+    browserEngine: browserManager.getEngine(),
     flowUrl: options.flowUrl,
     headless: options.headless,
     debug: options.debug,

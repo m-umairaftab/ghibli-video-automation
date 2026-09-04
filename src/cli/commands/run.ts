@@ -6,13 +6,14 @@ import { ScenePipelineRunner } from '../../pipeline/scene-pipeline.js';
 import { FilmComposer } from '../../compose/composer.js';
 import { BrowserManager } from '../../browser/context.js';
 import { ensureBrowserSession } from '../../pipeline/browser-session.js';
-import { compileOrExit } from '../shared.js';
+import { compileOrExit, resolveBrowserEngine } from '../shared.js';
 import { DEFAULT_FLOW_URL } from '../../core/config.js';
 
 export interface RunOptions {
   project: string;
   debug?: boolean;
   skipCompose?: boolean;
+  browser?: string;
 }
 
 /**
@@ -43,8 +44,9 @@ export async function runCommand(options: RunOptions): Promise<void> {
   const compileResult = compileOrExit(store, stateManager, story, options.project);
   console.log(chalk.green(`✓ Compiled ${compileResult.compiledScenes.length} scene(s).\n`));
 
-  const refGenerator = new MasterReferenceGenerator({ projectId: options.project, debug: options.debug });
-  const sceneRunner = new ScenePipelineRunner({ projectId: options.project, debug: options.debug });
+  const browserEngine = resolveBrowserEngine(options.browser);
+  const refGenerator = new MasterReferenceGenerator({ projectId: options.project, debug: options.debug, browserEngine });
+  const sceneRunner = new ScenePipelineRunner({ projectId: options.project, debug: options.debug, browserEngine });
   const composer = new FilmComposer({ projectId: options.project });
 
   const refPlan = refGenerator.planReferences();
@@ -73,7 +75,7 @@ export async function runCommand(options: RunOptions): Promise<void> {
     console.log(chalk.gray('▶ Phases: references + scenes — all up to date, Google Flow not opened.'));
   } else {
     const state = stateManager.load();
-    const browserManager = new BrowserManager();
+    const browserManager = new BrowserManager(undefined, browserEngine);
     const page = await ensureBrowserSession(browserManager, {
       flowUrl: DEFAULT_FLOW_URL,
       workspaceUrl: state.flowWorkspaceUrl,

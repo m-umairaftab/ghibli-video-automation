@@ -1,9 +1,11 @@
 import * as path from 'path';
 import chalk from 'chalk';
 import { FlowClient } from '../../flow/client.js';
+import { resolveBrowserEngine } from '../shared.js';
 
 export interface TestFlowOptions {
   debug?: boolean;
+  browser?: string;
 }
 
 export async function testFlowCommand(customPrompt?: string, options: TestFlowOptions = {}) {
@@ -24,7 +26,7 @@ export async function testFlowCommand(customPrompt?: string, options: TestFlowOp
   console.log();
 
   const client = new FlowClient({
-    profileDir: './.browser-profile',
+    browserEngine: resolveBrowserEngine(options.browser),
     headless: false,
     debug: options.debug,
   });

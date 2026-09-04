@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import chalk from 'chalk';
-import { BrowserManager } from '../browser/context.js';
+import { BrowserManager, BrowserEngine } from '../browser/context.js';
 import { FlowImageGenerator } from '../flow/image-generator.js';
 import { FlowVideoGenerator } from '../flow/video-generator.js';
 import { ProjectStore } from '../storage/project-store.js';
@@ -32,6 +32,7 @@ export interface ScenePipelineOptions {
   /** Override the `projects/` base directory (tests point this at a temp dir). */
   projectsDir?: string;
   profileDir?: string;
+  browserEngine?: BrowserEngine;
   flowUrl?: string;
   headless?: boolean;
   debug?: boolean;
@@ -86,7 +87,7 @@ export class ScenePipelineRunner {
   constructor(options: ScenePipelineOptions) {
     this.projectId = options.projectId;
     this.projectStore = new ProjectStore(options.projectsDir);
-    this.browserManager = new BrowserManager(options.profileDir || './.browser-profile');
+    this.browserManager = new BrowserManager(options.profileDir, options.browserEngine);
     this.flowUrl = options.flowUrl || DEFAULT_FLOW_URL;
     this.headless = options.headless ?? false;
     this.debug = options.debug ?? false;

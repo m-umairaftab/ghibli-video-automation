@@ -67,6 +67,7 @@ program
   .option('--only <ids>', 'Comma-separated character/location IDs to restrict to')
   .option('-f, --force', 'Regenerate even if the current reference is valid and up to date')
   .option('-d, --debug', 'Keep browser open on failure for manual inspection')
+  .option('-b, --browser <engine>', 'Browser engine: chrome (default) or safari', 'chrome')
   .action(async (options) => {
     try {
       await referencesCommand(options);
@@ -84,6 +85,7 @@ program
   .option('--from <sceneNumber>', 'Run every scene numbered >= this')
   .option('-f, --force', 'Regenerate even if valid media already exists')
   .option('-d, --debug', 'Keep browser open on failure for manual inspection')
+  .option('-b, --browser <engine>', 'Browser engine: chrome (default) or safari', 'chrome')
   .action(async (options) => {
     try {
       await scenesCommand(options);
@@ -99,6 +101,7 @@ program
   .requiredOption('-p, --project <projectId>', 'Project ID')
   .option('-d, --debug', 'Keep browser open on failure for manual inspection')
   .option('--skip-compose', 'Stop after scenes; do not assemble the final film')
+  .option('-b, --browser <engine>', 'Browser engine: chrome (default) or safari', 'chrome')
   .action(async (options) => {
     try {
       await runCommand(options);
@@ -143,6 +146,7 @@ program
   .requiredOption('-p, --project <projectId>', 'Project ID')
   .option('-f, --force', 'Regenerate even if the definition hash has not changed')
   .option('-d, --debug', 'Keep browser open on failure for manual inspection')
+  .option('-b, --browser <engine>', 'Browser engine: chrome (default) or safari', 'chrome')
   .action(async (characterId: string, options) => {
     try {
       await characterSyncCommand(characterId, options);
@@ -159,6 +163,7 @@ program
   .requiredOption('-p, --project <projectId>', 'Project ID')
   .option('-f, --force', 'Regenerate even if the definition hash has not changed')
   .option('-d, --debug', 'Keep browser open on failure for manual inspection')
+  .option('-b, --browser <engine>', 'Browser engine: chrome (default) or safari', 'chrome')
   .action(async (locationId: string, options) => {
     try {
       await locationSyncCommand(locationId, options);
@@ -173,7 +178,8 @@ program
   .description('Single-image proof-of-concept smoke test with Google Flow (independent of any project)')
   .argument('[prompt]', 'Optional test prompt override')
   .option('-d, --debug', 'Keep browser open on failure for manual inspection')
-  .action(async (prompt?: string, options?: { debug?: boolean }) => {
+  .option('-b, --browser <engine>', 'Browser engine: chrome (default) or safari', 'chrome')
+  .action(async (prompt?: string, options?: { debug?: boolean; browser?: string }) => {
     try {
       await testFlowCommand(prompt, options);
     } catch (err: any) {
@@ -188,7 +194,8 @@ program
   .option('-p, --prompt <prompt>', 'Custom motion prompt')
   .option('-i, --image <imagePath>', 'Custom source keyframe image path')
   .option('-d, --debug', 'Keep browser open on failure for manual inspection')
-  .action(async (options: { prompt?: string; image?: string; debug?: boolean }) => {
+  .option('-b, --browser <engine>', 'Browser engine: chrome (default) or safari', 'chrome')
+  .action(async (options: { prompt?: string; image?: string; debug?: boolean; browser?: string }) => {
     try {
       await testVideoCommand(options);
     } catch (err: any) {

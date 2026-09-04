@@ -5,6 +5,20 @@ import { StoryCompiler, CompileResult } from '../story/compiler.js';
 import { applyCompileResult } from '../pipeline/apply-compile.js';
 import { MasterReferenceGenerator } from '../pipeline/master-reference-generator.js';
 import { Story } from '../core/types.js';
+import { BrowserEngine } from '../browser/context.js';
+
+/**
+ * Validates the `-b, --browser <engine>` CLI flag shared by every
+ * browser-touching command. 'chrome' drives the real, system-installed
+ * Chrome; 'safari' drives Playwright's bundled WebKit build (Safari's
+ * rendering engine — not the actual Safari.app; see src/browser/context.ts).
+ */
+export function resolveBrowserEngine(value: string | undefined): BrowserEngine {
+  if (!value || value === 'chrome') return 'chrome';
+  if (value === 'safari') return 'safari';
+  console.error(chalk.bold.red(`\n❌ Invalid --browser value "${value}". Must be "chrome" or "safari".`));
+  process.exit(1);
+}
 
 /**
  * Shared "compile story.json, print+exit(1) on lint errors, else apply the
@@ -35,6 +49,7 @@ export interface EntitySyncOptions {
   project: string;
   force?: boolean;
   debug?: boolean;
+  browser?: string;
 }
 
 /**
@@ -57,7 +72,11 @@ export async function entitySyncCommand(kind: EntityKind, id: string, options: E
   const stateManager = new ProjectStateManager(projDir);
   compileOrExit(store, stateManager, story, options.project);
 
-  const generator = new MasterReferenceGenerator({ projectId: options.project, debug: options.debug });
+  const generator = new MasterReferenceGenerator({
+    projectId: options.project,
+    debug: options.debug,
+    browserEngine: resolveBrowserEngine(options.browser),
+  });
   const result = await generator.generate({ only: [id], force: options.force });
 
   if (!result.success) {

@@ -32,7 +32,7 @@ export class FlowImageGenerator {
   /**
    * Navigates past landing page, onboarding modals, or project selection into the active studio workspace.
    */
-  public static async enterCreationWorkspace(page: Page, flowWorkspaceUrl?: string): Promise<string> {
+  public static async enterCreationWorkspace(page: Page, flowWorkspaceUrl?: string, debug?: boolean): Promise<string> {
     if (flowWorkspaceUrl) {
       console.log(chalk.yellow(`⏳ Navigating to existing Flow workspace: ${flowWorkspaceUrl}`));
       await page.goto(flowWorkspaceUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
@@ -65,7 +65,7 @@ export class FlowImageGenerator {
     if (await FlowClient.isAuthPage(page)) {
       console.log(chalk.yellow('⚠️ Redirected to Google Sign-in for Flow workspace.'));
       await HumanInteraction.waitForUserConfirmation(
-        'Google sign-in required to access Google Flow.\nPlease log into your Google account in the opened Chrome window and wait until you are redirected back to the Flow landing page.'
+        'Google sign-in required to access Google Flow.\nPlease log into your Google account in the opened browser window and wait until you are redirected back to the Flow landing page.'
       );
       await page.waitForLoadState('domcontentloaded').catch(() => {});
       await page.waitForTimeout(4000);
@@ -103,6 +103,19 @@ export class FlowImageGenerator {
     }
 
     if (!newProjectBtn) {
+      if (debug) {
+        await HumanInteraction.waitForUserConfirmation(
+          `Automation could not find a "New project" control on the Flow landing page (URL: ${page.url()}).\n` +
+            `The Flow UI may have changed. Please manually open or create a project workspace yourself in the ` +
+            `browser window (so its prompt box is visible), then press ENTER here to let automation continue from there.`
+        );
+        const manuallyReady = await this.findInputAcrossFrames(page, FLOW_SELECTORS.input.promptTextarea, 15000);
+        if (manuallyReady) {
+          console.log(chalk.green(`✓ Manual navigation succeeded — continuing from: ${page.url()}`));
+          return page.url();
+        }
+        console.log(chalk.yellow('⚠️  Still no usable prompt input after manual navigation — failing as before.'));
+      }
       throw new Error(
         `Could not find a "New project" control on the Flow landing page after 30s (URL: ${page.url()}). ` +
           `The Flow UI has likely changed again — re-run a selector inspection before retrying.`
@@ -636,7 +649,7 @@ export class FlowImageGenerator {
     console.log(chalk.cyan(`\n🎨 Starting Google Flow Image Generation...`));
 
     // 1. Navigation step into workspace
-    const flowWorkspaceUrl = await this.enterCreationWorkspace(page, options.flowWorkspaceUrl);
+    const flowWorkspaceUrl = await this.enterCreationWorkspace(page, options.flowWorkspaceUrl, options.debug);
 
     // 2. Credit & Paywall Pre-Flight Check
     await this.verifyNoBillingModals(page);
