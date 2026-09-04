@@ -141,6 +141,11 @@ describe('waitForNewImageAsset', () => {
             return false; // decline text, approval buttons
           }),
         }),
+        last: () => ({
+          isVisible: vi.fn().mockResolvedValue(false),
+          innerText: vi.fn().mockResolvedValue(''),
+          count: vi.fn().mockResolvedValue(0),
+        }),
         count: vi.fn().mockResolvedValue(0),
       })),
       frames: () => [],
@@ -190,6 +195,33 @@ describe('waitForNewImageAsset', () => {
     const srcs = await FlowImageGenerator.waitForNewImageAsset(page, new Map([['old', MEDIA('old')]]), 0, 10_000_000);
     expect(srcs).toEqual([MEDIA('fresh')]);
     expect(sendSpy).toHaveBeenCalled(); // it nudged
+  });
+
+  it('does NOT nudge when the assistant says the generation is already queued — regression for a bug that spawned extra generations', async () => {
+    vi.spyOn(FlowImageGenerator, 'verifyNoBillingModals').mockResolvedValue();
+    vi.spyOn(FlowImageGenerator, 'handleAssistantApproval').mockResolvedValue(false);
+    const sendSpy = vi.spyOn(FlowImageGenerator, 'sendChatPrompt').mockResolvedValue();
+    vi.spyOn(FlowImageGenerator, 'getLatestAssistantMessageText').mockResolvedValue(
+      "I've started generating your video. It's been scheduled and is currently waiting in the queue due to high demand. Feel free to check back in a few minutes."
+    );
+    let msgs = 1;
+    vi.spyOn(FlowImageGenerator, 'countAssistantMessages').mockImplementation(async () => msgs);
+    let call = 0;
+    vi.spyOn(FlowImageGenerator, 'collectGeneratedMediaMap').mockImplementation(async () => {
+      call++;
+      const m = new Map<string, string>([['old', MEDIA('old')]]);
+      if (call === 1) msgs = 2; // assistant replied with the "queued" text
+      if (call >= 6) m.set('fresh', MEDIA('fresh')); // the queued video eventually lands
+      return m;
+    });
+
+    let clock = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => (clock += 3000));
+
+    const page = scriptedPage([{ busy: false }]);
+    const srcs = await FlowImageGenerator.waitForNewImageAsset(page, new Map([['old', MEDIA('old')]]), 0, 10_000_000);
+    expect(srcs).toEqual([MEDIA('fresh')]);
+    expect(sendSpy).not.toHaveBeenCalled(); // must NOT nudge a legitimately-queued generation
   });
 
   it('falls back to broader visible-image detection when the asset-id pattern never matches (Flow URL scheme changed)', async () => {

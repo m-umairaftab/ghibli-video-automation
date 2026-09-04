@@ -339,6 +339,23 @@ export class FlowImageGenerator {
     return max;
   }
 
+  /** Text of the most recent assistant message block, if any (for nudge-vs-wait detection). */
+  public static async getLatestAssistantMessageText(page: Page): Promise<string> {
+    let best = '';
+    for (const selector of FLOW_SELECTORS.chat.assistantMessage) {
+      try {
+        const loc = page.locator(selector).last();
+        const n = await loc.count();
+        if (n === 0) continue;
+        const text = await loc.innerText({ timeout: 2000 });
+        if (text && text.length > best.length) best = text;
+      } catch {
+        // no match / not ready for this selector — try the next one
+      }
+    }
+    return best;
+  }
+
   /** Types the prompt into the chat composer and clicks the send button. */
   public static async sendChatPrompt(page: Page, text: string): Promise<void> {
     const inputResult = await this.findInputAcrossFrames(page, FLOW_SELECTORS.input.promptTextarea, 25000);
@@ -447,19 +464,30 @@ export class FlowImageGenerator {
       }
 
       // Stalled: no image, not busy, and the assistant has posted a new message
-      // (a question / refusal-to-just-do-it). Nudge it.
+      // (a question / refusal-to-just-do-it). Nudge it — UNLESS that message
+      // says the request was already accepted and is sitting in Flow's own
+      // server-side queue ("...currently waiting in the queue due to high
+      // demand. Feel free to check back in a few minutes..."). Nudging that
+      // doesn't speed anything up — it reads as a brand-new request and can
+      // spawn extra, unwanted (and separately billed) generations while the
+      // original one is still genuinely pending. Just keep waiting instead.
       const msgs = await this.countAssistantMessages(page);
       const stalledMs = Date.now() - idleSinceMs;
       if (newSrcs.length === 0 && !busy && msgs > baselineMsgs + nudges && stalledMs > 20000) {
-        if (nudges >= 2) {
+        const latestText = await this.getLatestAssistantMessageText(page);
+        if (/\b(queue|queued|high demand|check back|already (generating|started)|been scheduled)\b/i.test(latestText)) {
+          console.log(chalk.gray('⏳ Assistant says this generation is already queued/in progress — waiting, not nudging.'));
+          idleSinceMs = Date.now();
+        } else if (nudges >= 2) {
           throw new Error(
             `The Flow assistant answered with text but produced no image after ${nudges} nudges (${page.url()}).`
           );
+        } else {
+          nudges++;
+          console.log(chalk.yellow(`⚠️  Assistant stalled without generating — nudge ${nudges}/2...`));
+          await this.sendChatPrompt(page, FlowImageGenerator.NUDGE_MESSAGE);
+          idleSinceMs = Date.now();
         }
-        nudges++;
-        console.log(chalk.yellow(`⚠️  Assistant stalled without generating — nudge ${nudges}/2...`));
-        await this.sendChatPrompt(page, FlowImageGenerator.NUDGE_MESSAGE);
-        idleSinceMs = Date.now();
       }
 
       await page.waitForTimeout(2500);
