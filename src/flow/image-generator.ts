@@ -392,6 +392,17 @@ export class FlowImageGenerator {
         const el = page.locator(selector).first();
         if (await el.isVisible().catch(() => false)) {
           const shown = (await el.innerText().catch(() => '')).replace(/\s+/g, ' ').trim().slice(0, 160);
+          // "I couldn't generate..." also fires for purely technical/format
+          // refusals (e.g. an aspect ratio the video model doesn't support)
+          // that have nothing to do with content policy — mislabeling those
+          // as a policy block sends the author chasing story-content changes
+          // that can't possibly fix it. Distinguish by wording.
+          if (/aspect ratio|resolution|format|not supported|isn't supported/i.test(shown)) {
+            throw new Error(
+              `Google Flow refused this prompt for a technical/format reason (not content policy): "${shown || selector}". ` +
+                `A single occurrence can be transient — retry as-is once before investigating the source image's dimensions/aspect ratio.`
+            );
+          }
           throw new Error(
             `Google Flow refused this prompt on content-safety grounds: "${shown || selector}". ` +
               `This is a policy block, not a bug — adjust the prompt/story (e.g. a character that reads as a minor, ` +
