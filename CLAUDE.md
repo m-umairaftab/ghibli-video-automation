@@ -224,6 +224,87 @@ ASCII `snake_case` and describe the role (`char_grandmother`,
 (`GHIBLI_STYLE_PROMPT_PREFIX` and the master-reference prompt builders), not the
 language the script is written in.
 
+### Narrative-craft checklist (character arcs vs. generation-friendliness)
+
+`StoryCompiler.lint()` only catches content-safety issues — it has no opinion
+on whether a story is any good. The checklist below is a separate set of
+authoring lessons, confirmed by an external structural review of
+`lantern-lake`'s first draft (2026-09-04) and applied to that project as a
+worked example. Apply these on every new story, not just when a reviewer
+flags them:
+
+- **A personality trait that's only in `personality: [...]` is inert.** If a
+  character is written as "clumsy", "insecure", "stubborn", etc., that trait
+  must actually surface as a beat in at least one scene (a hesitation, a
+  paused/uncertain action, a line of doubt) — not just live as descriptive
+  text nobody sees on screen. `lantern-lake`'s first draft gave Yuna "a
+  little clumsy but determined" in her personality array but every scene
+  showed her performing flawlessly; the fix was a hesitation beat in her
+  first lantern-folding attempt (paused hands, an uncertain glance), not a
+  bigger visual change.
+- **A single throwaway backstory anchor pays for itself.** One phrase for a
+  mentor/tradition-keeper character (e.g. "carrying on her grandmother's
+  tradition", threaded through `role`, one `personality` entry, and one
+  dialogue line later) gives a late reveal or a "you're ready now" beat real
+  narrative weight, at zero extra scenes and near-zero extra prompt cost.
+- **An insecurity → reassurance → payoff arc costs a handful of dialogue
+  lines, not extra scenes.** Plant a doubt early (a hesitant question),
+  answer it with a mentor reassurance mid-film, and resolve it with a closing
+  line that directly answers the earlier doubt. Keep total dialogue to
+  roughly 6-9 lines across a 10-scene film — this project's pacing is meant
+  to be carried by visuals/ASMR/motion, not dialogue density; don't turn a
+  quiet atmospheric short into a dialogue-heavy scene.
+- **Never ask one clip to show an object deform, then self-correct.** For a
+  "character messes up a physical task" beat (e.g. misfolding a lantern
+  frame), show the mistake through body language and pacing — hands slow,
+  pause, an uncertain glance — never by describing the object itself bending
+  wrong and then reforming correctly within one continuous shot. That's a far
+  harder generation task than a hesitation beat, in the same family as the
+  "Action sequencing" guidance below: video models struggle with ordered,
+  multi-step *physical state changes*, not just ordered actions.
+- **Track prop-count continuity explicitly across scenes.** If the synopsis
+  promises "hundreds" of some repeated prop, don't let an early scene's
+  `mustHappen` claim a small number (e.g. "six") and a later scene jump
+  straight to "dozens" — state increasing quantities explicitly scene to
+  scene so the payoff shot feels earned rather than arbitrary.
+- **Don't combine locomotion with two-handed object handling in one
+  continuous beat.** A character rowing a boat *while* releasing an object
+  with both hands is a harder generation ask than sequencing it: row → ease
+  up so the boat visibly stops → perform the two-handed action → resume
+  rowing. This is a specific recurring instance of the existing "Action
+  sequencing" checklist below — call it out explicitly whenever a scene pairs
+  vehicle/locomotion movement with a hand/object interaction.
+- **Avoid two characters performing the identical mirrored action
+  simultaneously in one shot** (e.g. "both women lower a lantern with both
+  hands at the same moment") when the scene could instead be one character's
+  solo action with the other watching/reacting. This is both an easier
+  generation ask (one demanding two-handed action instead of two
+  synchronized ones) and usually the stronger narrative choice for a
+  mentor/apprentice pair — it turns a generic beat into a character-growth
+  beat.
+- **Don't stage two characterless "pretty landscape" resolution shots back
+  to back.** If the closing beats pull back/rise away from the world, put
+  the characters small-in-frame in the second-to-last shot (camera receding
+  from them) and reserve the fully characterless wide/aerial shot for the
+  true final bookend that mirrors the opening. Two consecutive
+  characterless scenic shots read as redundant, not as an escalating close.
+- **`ANIMAL_SPECIES_WORDS` (see `src/story/compiler.ts`) has no fish/aquatic
+  entry** (`cat, kitten, dog, puppy, fox, rabbit, bird, crow, owl, horse,
+  bear, wolf, deer, mouse, raccoon, tanuki` — no "koi"/"fish"). A non-mammal,
+  non-bird spirit-animal character (a spirit koi, etc.) is not classified as
+  an animal by `isLikelyAnimalCharacter`, so give it a non-numeric
+  `appearance.age` (e.g. `"ageless spirit"`) rather than a number — a numeric
+  age on a character not recognized as an animal is checked against
+  `MINOR_AGE_THRESHOLD` as if it were human.
+- **Reword trigger vocabulary (see `TOUCH_CONTACT_PATTERNS` etc. above)
+  everywhere in a scene, not just in the fields `lint()` checks.** The lint
+  only scans `visualDescription`/`transition.*`/`motionPrompt`/
+  `composition.*`/`continuity.characterState`/dialogue text — but
+  `mustHappen` and other unscanned fields still feed the actual prompt sent
+  to Flow. Avoiding words like "touch"/"touching"/"shoulder" project-wide
+  (not just where the linter would catch them) is free insurance beyond
+  clearing the automated warning.
+
 ## Automated content-safety linting (`validate` / `compile` / every command that touches Flow)
 
 `StoryCompiler.lint()` (`src/story/compiler.ts`) runs the checks below on
