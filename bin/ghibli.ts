@@ -12,6 +12,7 @@ import { characterSyncCommand } from '../src/cli/commands/character.js';
 import { locationSyncCommand } from '../src/cli/commands/location.js';
 import { testFlowCommand } from '../src/cli/commands/test-flow.js';
 import { testVideoCommand } from '../src/cli/commands/test-video.js';
+import { importVideoCommand } from '../src/cli/commands/import-video.js';
 
 const program = new Command();
 
@@ -200,6 +201,23 @@ program
       await testVideoCommand(options);
     } catch (err: any) {
       console.error('Video POC error:', err.message || err);
+      process.exit(1);
+    }
+  });
+
+program
+  .command('import-video')
+  .description(
+    'Register a scene video downloaded by hand from Flow\'s own UI (fallback for when Flow\'s render queue outlasts a single run\'s wait window) — validates and updates pipeline-state.json, no browser, no new generation'
+  )
+  .argument('<scene-number>', 'Scene number (e.g. 3)')
+  .requiredOption('-p, --project <projectId>', 'Project ID')
+  .option('-f, --file <path>', 'Path to the downloaded video file (default: scenes/scene-NN/video.mp4, i.e. already saved in place)')
+  .action(async (sceneNumber: string, options: { project: string; file?: string }) => {
+    try {
+      await importVideoCommand(sceneNumber, options);
+    } catch (err: any) {
+      console.error('Import-video error:', err.message || err);
       process.exit(1);
     }
   });

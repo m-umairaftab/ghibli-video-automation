@@ -197,13 +197,12 @@ describe('waitForNewImageAsset', () => {
     expect(sendSpy).toHaveBeenCalled(); // it nudged
   });
 
-  it('does NOT nudge when the assistant says the generation is already queued — regression for a bug that spawned extra generations', async () => {
+  it('does NOT nudge once a generation has been approved — regression for a bug that spawned extra generations', async () => {
     vi.spyOn(FlowImageGenerator, 'verifyNoBillingModals').mockResolvedValue();
-    vi.spyOn(FlowImageGenerator, 'handleAssistantApproval').mockResolvedValue(false);
+    // Approved on the very first poll, exactly like Flow accepting the
+    // "costing N credits?" prompt and then sitting in its own queue.
+    vi.spyOn(FlowImageGenerator, 'handleAssistantApproval').mockResolvedValueOnce(true).mockResolvedValue(false);
     const sendSpy = vi.spyOn(FlowImageGenerator, 'sendChatPrompt').mockResolvedValue();
-    vi.spyOn(FlowImageGenerator, 'getLatestAssistantMessageText').mockResolvedValue(
-      "I've started generating your video. It's been scheduled and is currently waiting in the queue due to high demand. Feel free to check back in a few minutes."
-    );
     let msgs = 1;
     vi.spyOn(FlowImageGenerator, 'countAssistantMessages').mockImplementation(async () => msgs);
     let call = 0;

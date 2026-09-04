@@ -3,7 +3,13 @@ export const GHIBLI_STYLE_PROMPT_PREFIX =
 
 export const DEFAULT_MASTER_REFERENCE_TIMEOUT_MS = 180000;
 export const DEFAULT_IMAGE_TIMEOUT_MS = 180000;
-export const DEFAULT_VIDEO_TIMEOUT_MS = 600000;
+// A video render usually finishes detection within a couple of minutes, but
+// the poster/thumbnail-vs-real-video retry loop in generateVideoFromImage
+// needs headroom *after* the first detection too (confirmed live: one video
+// render alone used the full 600s before the poster-not-video distinction
+// was even made, leaving zero time to wait for the real file). 1200s gives
+// that retry room without the earlier (wrong-premise) 3-hour overcorrection.
+export const DEFAULT_VIDEO_TIMEOUT_MS = 1200000;
 // How far a generated clip's duration may fall from the scene's target before
 // it's rejected. The new Flow video model ("Omni") has no fixed-length control
 // like Veo's 10s button — duration is only a hint in the prompt — so this is
