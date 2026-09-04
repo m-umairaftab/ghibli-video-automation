@@ -93,6 +93,38 @@ accumulates every generation in the project. The driver
   no questions, no text reply, no model sheet, no text in the image"). Output is
   selected by diffing the set of `…/media.getMediaUrlRedirect?name=<uuid>` asset
   ids before vs. after the message — never by "newest card".
+  - **This exact `name=<uuid>`/`googleusercontent.com` pattern can go stale
+    when Flow's asset URL scheme changes** (confirmed 2026-09-04,
+    `sakura-village`: a reference generation genuinely succeeded — the image
+    was visibly rendered and correct on Flow's canvas — but
+    `collectGeneratedMediaMap` never matched its src, so
+    `waitForNewImageAsset` timed out at 180s and falsely reported failure,
+    wasting a real generation). Fixed with a fallback in
+    `waitForNewImageAsset`/`collectVisibleImageSrcs`: if the precise
+    id-pattern match finds nothing new, fall back to diffing *any* new
+    `<img>`/`<video>`/`<source>` src that appeared since the prompt was sent
+    (excluding obvious chrome like avatars/icons/logos — a Google account
+    avatar URL uses the same `=s<N>-...` size-suffix convention as a
+    full-size generated asset, so the exclusion checks the *number* is
+    avatar-range, e.g. `<=128`, not just that the pattern matches) — same
+    stability/not-busy gating as the primary path. A timeout also now logs
+    the visible srcs it *did* see, so a genuine future mismatch is
+    diagnosable from the log instead of guessed at.
+  - **Two more bugs surfaced by the same root cause, both fixed 2026-09-04:**
+    (a) Flow can now serve a generated asset as **WebP**, but
+    `MediaValidator.validateImage`'s WebP check only ever read the first 8
+    bytes of the file — WebP's `WEBP` fourCC sits at offset 8-12, so that
+    check could never pass and silently rejected every real WebP output.
+    Fixed by reading 12 bytes. (b) some of Flow's asset URLs are
+    **single-use/protected** — `saveImageToDisk`'s direct `fetch()`
+    re-request can 400 even though the `<img>` element already loaded the
+    same URL successfully moments earlier. Fixed with a fallback: if fetch
+    fails or returns a non-image content-type, read the bytes straight off
+    the already-loaded `<img>` element via an offscreen canvas
+    (`extractLoadedImageBytes`) instead of re-requesting the network — only
+    works same-origin (a genuinely cross-origin image without CORS taints
+    the canvas; that's caught and falls through to a clear error, not a
+    crash).
 - **`Confirm before generating = Never` is a supported automation assumption.**
   `FlowImageGenerator.configureAgent` sets it once per process (and selects the
   video model). This spends the plan's *included* allowance and is **not** a

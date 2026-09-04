@@ -45,6 +45,7 @@ describe('Generation-Specific Identity Tracking (Extraction Validation)', () => 
     vi.spyOn(FlowImageGenerator, 'attachReferenceImages').mockResolvedValue();
     vi.spyOn(FlowImageGenerator, 'sendChatPrompt').mockResolvedValue();
     vi.spyOn(FlowImageGenerator, 'collectGeneratedMediaMap').mockResolvedValue(new Map());
+    vi.spyOn(FlowImageGenerator, 'collectVisibleImageSrcs').mockResolvedValue([]);
     vi.spyOn(FlowImageGenerator, 'waitForNewImageAsset').mockResolvedValue(candidates);
     vi.spyOn(FlowImageGenerator, 'saveImageToDisk').mockImplementation(async (_page, _src, outPath) => {
       fs.mkdirSync(path.dirname(outPath), { recursive: true });
@@ -189,5 +190,32 @@ describe('waitForNewImageAsset', () => {
     const srcs = await FlowImageGenerator.waitForNewImageAsset(page, new Map([['old', MEDIA('old')]]), 0, 10_000_000);
     expect(srcs).toEqual([MEDIA('fresh')]);
     expect(sendSpy).toHaveBeenCalled(); // it nudged
+  });
+
+  it('falls back to broader visible-image detection when the asset-id pattern never matches (Flow URL scheme changed)', async () => {
+    vi.spyOn(FlowImageGenerator, 'verifyNoBillingModals').mockResolvedValue();
+    vi.spyOn(FlowImageGenerator, 'handleAssistantApproval').mockResolvedValue(false);
+    vi.spyOn(FlowImageGenerator, 'countAssistantMessages').mockResolvedValue(1);
+    // Primary asset-id detection never finds anything new — simulates Flow
+    // serving the generated image through a URL scheme collectGeneratedMediaMap
+    // doesn't recognize (e.g. neither `?name=<uuid>` nor googleusercontent.com).
+    vi.spyOn(FlowImageGenerator, 'collectGeneratedMediaMap').mockResolvedValue(new Map([['old', MEDIA('old')]]));
+    let call = 0;
+    vi.spyOn(FlowImageGenerator, 'collectVisibleImageSrcs').mockImplementation(async () => {
+      call++;
+      const srcs = ['https://cdn.example.com/before.png'];
+      if (call >= 4) srcs.push('https://cdn.example.com/new-generated.png'); // appears after a couple polls
+      return srcs;
+    });
+
+    const page = scriptedPage([{ busy: true }, { busy: true }, { busy: false }, { busy: false }, { busy: false }]);
+    const srcs = await FlowImageGenerator.waitForNewImageAsset(
+      page,
+      new Map([['old', MEDIA('old')]]),
+      Date.now(),
+      60000,
+      new Set(['https://cdn.example.com/before.png'])
+    );
+    expect(srcs).toEqual(['https://cdn.example.com/new-generated.png']);
   });
 });

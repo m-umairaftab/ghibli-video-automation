@@ -374,7 +374,8 @@ export class FlowImageGenerator {
     page: Page,
     beforeMedia: Map<string, string>,
     startTime: number,
-    timeout: number
+    timeout: number,
+    beforeVisible: Set<string> = new Set()
   ): Promise<string[]> {
     const baselineMsgs = await this.countAssistantMessages(page);
     let nudges = 0;
@@ -400,7 +401,19 @@ export class FlowImageGenerator {
       }
 
       const nowMedia = await this.collectGeneratedMediaMap(page);
-      const newIds = [...nowMedia.keys()].filter((id) => !beforeMedia.has(id));
+      let newIds = [...nowMedia.keys()].filter((id) => !beforeMedia.has(id));
+      let newSrcs = newIds.map((id) => nowMedia.get(id)!).filter(Boolean);
+
+      // Fallback: Flow's served asset URL may not match the known
+      // name=<uuid>/googleusercontent patterns (the UI/CDN changed again) —
+      // also treat any <img>/<video> src that's newly visible since the
+      // prompt was sent as a candidate, so a real generation isn't missed
+      // just because collectGeneratedMediaMap's pattern is stale.
+      if (newSrcs.length === 0) {
+        const nowVisible = await this.collectVisibleImageSrcs(page);
+        const newVisible = nowVisible.filter((src) => !beforeVisible.has(src));
+        if (newVisible.length > 0) newSrcs = newVisible;
+      }
 
       let busy = false;
       for (const selector of FLOW_SELECTORS.chat.busyIndicator) {
@@ -414,11 +427,11 @@ export class FlowImageGenerator {
         idleSinceMs = Date.now();
       }
 
-      if (newIds.length > 0 && !busy) {
-        stableChecks = newIds.length === lastNewCount ? stableChecks + 1 : 0;
-        lastNewCount = newIds.length;
+      if (newSrcs.length > 0 && !busy) {
+        stableChecks = newSrcs.length === lastNewCount ? stableChecks + 1 : 0;
+        lastNewCount = newSrcs.length;
         if (stableChecks >= 2) {
-          return newIds.map((id) => nowMedia.get(id)!).filter(Boolean);
+          return newSrcs;
         }
       }
 
@@ -426,7 +439,7 @@ export class FlowImageGenerator {
       // (a question / refusal-to-just-do-it). Nudge it.
       const msgs = await this.countAssistantMessages(page);
       const stalledMs = Date.now() - idleSinceMs;
-      if (newIds.length === 0 && !busy && msgs > baselineMsgs + nudges && stalledMs > 20000) {
+      if (newSrcs.length === 0 && !busy && msgs > baselineMsgs + nudges && stalledMs > 20000) {
         if (nudges >= 2) {
           throw new Error(
             `The Flow assistant answered with text but produced no image after ${nudges} nudges (${page.url()}).`
@@ -445,6 +458,23 @@ export class FlowImageGenerator {
     const finalMedia = await this.collectGeneratedMediaMap(page);
     const finalNew = [...finalMedia.keys()].filter((id) => !beforeMedia.has(id));
     if (finalNew.length > 0) return finalNew.map((id) => finalMedia.get(id)!).filter(Boolean);
+
+    const finalVisible = await this.collectVisibleImageSrcs(page);
+    const finalNewVisible = finalVisible.filter((src) => !beforeVisible.has(src));
+    if (finalNewVisible.length > 0) {
+      console.log(
+        chalk.yellow(
+          `⚠️  Primary asset-id pattern found nothing, but ${finalNewVisible.length} new image(s) appeared on the page since the prompt was sent — using those (Flow's asset URL scheme may have changed).`
+        )
+      );
+      return finalNewVisible;
+    }
+
+    // Diagnostics: dump what images ARE on the page so a real "changed URL
+    // scheme" case (as opposed to a genuine no-generation failure) can be
+    // root-caused from the log instead of guessed at.
+    console.log(chalk.gray(`Diagnostics - ${finalVisible.length} visible image src(s) on page at timeout: ${finalVisible.slice(0, 10).join(' | ')}`));
+
     throw new Error(
       `No new generated image asset appeared after ${timeout / 1000}s at ${page.url()}` +
         `${sawBusy ? ' (generation started but never surfaced an asset)' : ' (assistant may have only replied with text)'}.`
@@ -689,6 +719,7 @@ export class FlowImageGenerator {
     // 5. Baseline generated media, then send the prompt as an imperative
     //    instruction the assistant can't turn into a question or a document.
     const beforeMedia = await this.collectGeneratedMediaMap(page);
+    const beforeVisible = new Set(await this.collectVisibleImageSrcs(page));
     console.log(
       chalk.gray(`Diagnostics - Generation start: ${new Date(startTime).toISOString()}, baseline assets: ${beforeMedia.size}`)
     );
@@ -699,7 +730,7 @@ export class FlowImageGenerator {
 
     // 6. Wait for a genuinely-new asset; nudge the assistant if it stalls.
     console.log(chalk.yellow(`⏳ Waiting for the generated image (timeout: ${timeout / 1000}s)...`));
-    const candidateSrcs = await this.waitForNewImageAsset(page, beforeMedia, startTime, timeout);
+    const candidateSrcs = await this.waitForNewImageAsset(page, beforeMedia, startTime, timeout, beforeVisible);
     console.log(chalk.cyan(`👉 ${candidateSrcs.length} new generated asset(s).`));
 
     // 9. Semantic identity tracking & validation (Hash checks)
@@ -866,20 +897,28 @@ export class FlowImageGenerator {
     const srcs: string[] = [];
     for (const frame of page.frames()) {
       try {
-        const frameImages = await frame.$$eval('img', (imgs) =>
-          imgs
-            .map((img) => img.src)
-            .filter(
-              (src) =>
-                src &&
-                src.length > 0 &&
-                !src.includes('data:image/svg') &&
-                !src.includes('avatar') &&
-                !src.includes('profile') &&
-                !src.includes('icon') &&
-                !src.includes('googlelogo') &&
-                !src.includes('gstatic.com')
-            )
+        // Same element set as collectGeneratedMediaMap (img/video/source) so
+        // this broader fallback also catches a genuinely-new <video> asset,
+        // not just images.
+        const frameImages = await frame.$$eval('img, video, source', (els) =>
+          els
+            .flatMap((e) => {
+              const m = e as HTMLImageElement & HTMLVideoElement & HTMLSourceElement;
+              return [m.currentSrc, m.src, m.poster].filter(Boolean) as string[];
+            })
+            .filter((src) => {
+              if (!src || src.length === 0) return false;
+              if (src.includes('data:image/svg')) return false;
+              if (src.includes('avatar') || src.includes('profile') || src.includes('icon')) return false;
+              if (src.includes('googlelogo') || src.includes('gstatic.com')) return false;
+              if (src.includes('/ogw/')) return false; // Google account profile-photo path segment
+              // Google's `=s<N>-...` size suffix is used for both tiny avatar
+              // thumbnails (=s32-c-mo) AND full-size generated assets
+              // (=s512-rw) — only exclude the small (avatar-range) sizes.
+              const sizeMatch = src.match(/[?&=]s(\d+)-/);
+              if (sizeMatch && parseInt(sizeMatch[1], 10) <= 128) return false;
+              return true;
+            })
         );
         srcs.push(...frameImages);
       } catch {
@@ -946,12 +985,72 @@ export class FlowImageGenerator {
       }, src);
       fs.writeFileSync(outputPath, Buffer.from(buffer));
     } else {
-      const buffer = await page.evaluate(async (url) => {
-        const response = await fetch(url);
-        const arrayBuf = await response.arrayBuffer();
-        return Array.from(new Uint8Array(arrayBuf));
-      }, src);
+      let buffer: number[] | null = null;
+      try {
+        const result = await page.evaluate(async (url) => {
+          const response = await fetch(url);
+          const contentType = response.headers.get('content-type') || '';
+          if (!response.ok || (!contentType.startsWith('image/') && !contentType.startsWith('video/'))) {
+            return { ok: false as const, status: response.status, contentType };
+          }
+          const arrayBuf = await response.arrayBuffer();
+          return { ok: true as const, bytes: Array.from(new Uint8Array(arrayBuf)) };
+        }, src);
+        if (result.ok) buffer = result.bytes;
+      } catch {
+        // fall through to the canvas extraction below
+      }
+
+      if (!buffer) {
+        // Some of Flow's asset URLs are single-use/protected — a direct
+        // fetch() re-request fails (e.g. HTTP 400) even though the <img>
+        // element already loaded it successfully. Fall back to reading the
+        // already-decoded pixels straight off that element via canvas,
+        // which needs no new network request.
+        buffer = await this.extractLoadedImageBytes(page, src);
+      }
+
+      if (!buffer) {
+        throw new Error(`Failed to download image from ${src.slice(0, 100)} — fetch failed and no matching loaded <img> element could be extracted via canvas.`);
+      }
       fs.writeFileSync(outputPath, Buffer.from(buffer));
     }
+  }
+
+  /**
+   * Reads already-decoded pixel bytes off a loaded <img> whose src/currentSrc
+   * matches, via an offscreen canvas — used when saveImageToDisk's direct
+   * fetch() re-request fails (e.g. a single-use/protected asset URL). Only
+   * works for same-origin images (a cross-origin image without CORS headers
+   * taints the canvas and export throws, caught below as a clean null).
+   */
+  private static async extractLoadedImageBytes(page: Page, src: string): Promise<number[] | null> {
+    for (const frame of page.frames()) {
+      try {
+        const dataUrl: string | null = await frame.evaluate((targetSrc) => {
+          const img = Array.from(document.querySelectorAll('img')).find(
+            (i) => (i as HTMLImageElement).currentSrc === targetSrc || (i as HTMLImageElement).src === targetSrc
+          ) as HTMLImageElement | undefined;
+          if (!img || !img.complete || img.naturalWidth === 0) return null;
+          const canvas = document.createElement('canvas');
+          canvas.width = img.naturalWidth;
+          canvas.height = img.naturalHeight;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return null;
+          try {
+            ctx.drawImage(img, 0, 0);
+            return canvas.toDataURL('image/png');
+          } catch {
+            return null; // tainted (cross-origin) canvas — can't export
+          }
+        }, src);
+        if (dataUrl) {
+          return Array.from(Buffer.from(dataUrl.replace(/^data:image\/\w+;base64,/, ''), 'base64'));
+        }
+      } catch {
+        // frame detached mid-scan — try the next one
+      }
+    }
+    return null;
   }
 }

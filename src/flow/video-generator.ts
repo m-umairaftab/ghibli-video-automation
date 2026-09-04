@@ -70,6 +70,7 @@ export class FlowVideoGenerator {
 
     // 3. Baseline media, then send the animate instruction.
     const beforeMedia = await FlowImageGenerator.collectGeneratedMediaMap(page);
+    const beforeVisible = new Set(await FlowImageGenerator.collectVisibleImageSrcs(page));
     console.log(
       chalk.gray(`Diagnostics - Video generation start: ${new Date(startTime).toISOString()}, baseline assets: ${beforeMedia.size}`)
     );
@@ -87,7 +88,7 @@ export class FlowVideoGenerator {
 
     // 4. Wait for a genuinely-new media asset (the video / its poster).
     console.log(chalk.yellow(`⏳ Waiting for the generated video (timeout: ${timeout / 1000}s)...`));
-    const candidateSrcs = await FlowImageGenerator.waitForNewImageAsset(page, beforeMedia, startTime, timeout);
+    const candidateSrcs = await FlowImageGenerator.waitForNewImageAsset(page, beforeMedia, startTime, timeout, beforeVisible);
     console.log(chalk.cyan(`👉 ${candidateSrcs.length} new asset(s) — downloading the video...`));
 
     // 5. Download the first candidate whose bytes are actually a video.

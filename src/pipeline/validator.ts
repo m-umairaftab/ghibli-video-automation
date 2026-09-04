@@ -35,9 +35,12 @@ export class MediaValidator {
     }
 
     try {
-      const buffer = Buffer.alloc(8);
+      // 12 bytes, not 8: WebP's "WEBP" fourCC sits at offset 8-12, after the
+      // 4-byte "RIFF" tag and a 4-byte file-size field — an 8-byte buffer
+      // can never contain it, so that check could never pass.
+      const buffer = Buffer.alloc(12);
       const fd = fs.openSync(imagePath, 'r');
-      fs.readSync(fd, buffer, 0, 8, 0);
+      fs.readSync(fd, buffer, 0, 12, 0);
       fs.closeSync(fd);
 
       // Check PNG magic bytes: 89 50 4E 47 0D 0A 1A 0A
