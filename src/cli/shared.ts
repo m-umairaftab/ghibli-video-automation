@@ -98,3 +98,19 @@ export async function entitySyncCommand(kind: EntityKind, id: string, options: E
   }
   console.log();
 }
+
+/**
+ * `--video-timeout <seconds>` → milliseconds. Flow's render queue routinely
+ * outlasts the default wait, so this is the knob for "let one scene wait
+ * longer before the run moves on". A timed-out scene is no longer a lost
+ * render — the request is recorded and collected for free on the next run —
+ * so the only cost of a bigger number is wall-clock patience.
+ */
+export function resolveVideoTimeoutMs(value?: string): number | undefined {
+  if (value === undefined) return undefined;
+  const seconds = Number(value);
+  if (!Number.isFinite(seconds) || seconds <= 0) {
+    throw new Error(`--video-timeout must be a positive number of seconds (got "${value}").`);
+  }
+  return Math.round(seconds * 1000);
+}

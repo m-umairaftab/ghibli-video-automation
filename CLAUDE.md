@@ -88,11 +88,106 @@ about the prompt, may ask a follow-up, then drops results on a canvas that
 accumulates every generation in the project. The driver
 (`src/flow/image-generator.ts`, `src/flow/video-generator.ts`) adapts:
 
+- **A finished VIDEO is only reachable through Flow's own "Download media"
+  control — there is no `<video>` element anywhere. Root cause of the
+  long-standing "every video generation times out" bug; confirmed by live
+  read-only DOM inspection 2026-09-04 (`lantern-lake`) and fixed in
+  `src/flow/video-assets.ts`.** What the inspection actually found:
+  - The canvas renders a finished clip as a **poster `<img>` inside
+    `<flow-video-tile>`** (image assets get `<flow-image-tile>` — that element
+    name is the reliable video-vs-image discriminator). `document.querySelectorAll('video')`
+    returns **zero** elements, on the canvas AND in the opened media detail
+    view, and **no `content-type: video/*` response ever crosses the network**
+    on those pages. So every extraction path the old driver had —
+    `findPlayableVideoSrc` (`querySelector('video')`), the `page.on('response')`
+    video/* cache, and fetching the "new asset" src (which is only ever the
+    poster) — could never return video bytes. The wait loop therefore always
+    burned its full 600s and threw a `FlowGenerationTimeoutError`, while the
+    clip sat finished and downloadable on Flow's canvas. That is why manual
+    download always worked and the automation never did.
+  - What works: click the tile → Flow navigates to
+    `/project/<id>/edit/<mediaId>` → click `[aria-label="Download media"]`
+    (siblings there: "Download scene", "Download", "Share", **"Move to trash" —
+    never match that one**) → Playwright's `page.waitForEvent('download')`
+    fires with a `blob:` URL. Verified live end-to-end: an 8.56 MB `ftypisom`
+    MP4, `acceptDownloads: true` is already set in `BrowserManager`.
+  - Selecting *which* tile is diffed by **caption multiset**, not by URL:
+    `FlowVideoAssets.newVideoTiles` counts tile `aria-label`s against a
+    baseline taken just before the prompt was sent. Captions are used rather
+    than the poster URLs because a baseline is re-read in a LATER browser
+    session (see the resume behavior below) where the opaque `asb/…` URLs are
+    not guaranteed to be the same string; counting rather than set-membership
+    keeps a second clip visible when Flow captions two renders identically.
+    **Flow's canvas is newest-first**, so among new tiles the LAST one is the
+    earliest render to have landed — that's the one a given scene asked for.
+- **The download control is ALWAYS visible, even while the clip is still
+  queued — button visibility is NOT a readiness signal.** This caused a real,
+  repeated production failure (lantern-lake scenes 5 and 6, 2026-09-05): a new
+  `flow-video-tile` appears on the canvas the moment a render is *queued*, not
+  when it finishes, so the driver opened it and clicked download against a grey
+  placeholder. Flow answered "Failed to download media" and the scene failed.
+  `FlowVideoAssets.waitForClipRendered` now gates every download click on three
+  conditions, all established by a live read-only DOM inspection (no credits
+  spent) rather than guessed — **re-inspect rather than guess if this ever
+  drifts again; two blind fixes in a row made it worse, and the second would
+  have blocked every download outright**:
+  1. `[aria-label="Done editing scene"]` is visible — proof the SPA has
+     actually landed on `/edit/<mediaId>`. **Not** a plain `"Done"` match: that
+     finds nothing here. Without this the check raced the tile click, read the
+     still-empty DOM as "ready", and reproduced the exact bug it was added to
+     prevent.
+  2. The player reports a real length. The view has **no `<video>` element**
+     (re-confirmed 2026-09-05 — `document.querySelectorAll('video').length` is
+     0 even in `/edit/`), so the length is read out of its own
+     `Total duration: HH:MM:SS` text. Observed after a tile click:
+     `00:00:00` at ~400 ms, the true `00:10:00` by ~1200 ms — a zero duration
+     means "still loading".
+  3. Neither `"Exporting your scene..."` nor `"Queued"` is on screen.
+  `FLOW_SELECTORS.mediaDetail` deliberately does **not** match
+  `/generating|rendering|processing/`: this view renders the scene's own prompt
+  text in a side panel, so a broad word match would read the prompt as a busy
+  state and block downloads forever.
+- **Toolbar labels in `/edit/<mediaId>`, verified live 2026-09-05:**
+  `Download scene`, `Download`, `Share`, `Favorite`, `Done editing scene`,
+  `Save frame`, `More options`, and **`Move to trash` — never match that one**.
+  `Download media` (what an earlier inspection found) was **not** present this
+  time, so `DOWNLOAD_CONTROL_SELECTORS` must keep trying several labels in
+  order rather than relying on any single one.
+- **Unresolved, worth checking before trusting a tile diff:** that same
+  inspection counted **3** `flow-video-tile` elements on the canvas while the
+  media strip listed **7** finished video assets for the project. Scrolling did
+  not change the count (3 → 3 → 3), so plain viewport virtualisation was not
+  demonstrated — but the discrepancy is real and is the most likely explanation
+  for scene 4 having silently re-downloaded an older clip. Do not assume
+  `collectVideoTiles` sees every clip in the project.
+- **A queued render is never lost or paid for twice.** Flow's server-side queue
+  routinely outlasts a single run's wait window (observed: hours). The driver
+  now persists a resume point — `SceneState.pendingVideoBaseline` /
+  `videoRequestedAt` in `pipeline-state.json`, written by
+  `generateVideoFromImage`'s `onGenerationRequested` callback **immediately
+  after the prompt is accepted, before the long wait** — and on the next run
+  `ScenePipelineRunner` calls `FlowVideoGenerator.collectPendingVideo` FIRST,
+  which sends no prompt, clicks no Approve, and just downloads the finished
+  clip for free. Only if that returns false does it spend a new generation.
+  `--force` deliberately skips the resume path (you asked for a new render);
+  so does a scene whose keyframe was just regenerated (the queued clip animates
+  a dead frame). `pnpm ghibli import-video` remains the manual escape hatch.
+  `--video-timeout <seconds>` (on `scenes` and `run`) raises the per-scene wait
+  — safe to raise now that a timeout only costs wall-clock, not the render.
 - **Every generation is one imperative chat message.** The prompt is wrapped in
   a self-contained directive ("generate one image / animate this exact image;
   no questions, no text reply, no model sheet, no text in the image"). Output is
-  selected by diffing the set of `…/media.getMediaUrlRedirect?name=<uuid>` asset
-  ids before vs. after the message — never by "newest card".
+  selected by diffing the set of Flow asset ids before vs. after the message —
+  never by "newest card". **The current URL scheme is
+  `https://flow.google.com/asb/<opaque id>` with an optional `=s<N>-rw` size
+  suffix** (confirmed live 2026-09-04); the id before the `=` is the diff key.
+  The older `…/media.getMediaUrlRedirect?name=<uuid>` and `googleusercontent.com`
+  forms no longer appear anywhere and are kept in `collectGeneratedMediaMap`
+  only as history. Related UI drift found in the same inspection: the canvas
+  page has **no Material `<i>` ligature elements at all**, so every
+  `i:text-is("…")` selector is dead there — the live controls are aria-labelled
+  ("Start generation", "Start new session", "Add ingredients to the prompt box",
+  "Download media"), which is what the selectors now lead with.
   - **This exact `name=<uuid>`/`googleusercontent.com` pattern can go stale
     when Flow's asset URL scheme changes** (confirmed 2026-09-04,
     `sakura-village`: a reference generation genuinely succeeded — the image
@@ -183,18 +278,19 @@ accumulates every generation in the project. The driver
   no-cost re-fetch of that exact asset URL several minutes later still
   returned `content-type: image/jpeg` — the render was still genuinely
   queued server-side, not a script bug). `waitForNewImageAsset`'s final
-  "no new asset appeared" throw and `generateVideoFromImage`'s "could not
-  download a playable video from N candidate(s)" throw are both
-  `FlowGenerationTimeoutError` (`src/flow/errors.ts`) — the ONLY two throw
-  sites treated this way. `ScenePipelineRunner`'s per-scene catch
+  "no new asset appeared" throw and `generateVideoFromImage`'s "no downloadable
+  clip appeared within Ns" throw are both `FlowGenerationTimeoutError`
+  (`src/flow/errors.ts`) — the ONLY two throw sites treated this way. `ScenePipelineRunner`'s per-scene catch
   (`src/pipeline/scene-pipeline.ts`) only `break`s the run for every other
   error (content-policy block, billing paywall, post-generation validation
   failure, the "assistant replied with text but no image after 2 nudges"
   case) — those need the author's attention before more credits are spent
   chasing the same cause. A timeout is transient and scene-local (the next
   scene's generation doesn't depend on the failed one's asset existing), so
-  the run marks that one scene `FAILED` and continues; retry it alone later
-  with `--only <n> --force`. Covered by
+  the run marks that one scene `FAILED` and continues. Retry it alone later
+  with just `--only <n>` — **not** `--force`, which throws away the resume
+  point and pays for the render a second time; a plain re-run downloads the
+  clip Flow already produced (see the queued-render resume above). Covered by
   `test/scene-pipeline.test.ts`'s "timeout-vs-other-failure continuation
   behavior" tests — don't convert a new throw site to
   `FlowGenerationTimeoutError` without being sure it's a pure "ran out of
@@ -440,6 +536,9 @@ pnpm ghibli validate <id>                  # schema + structural lint, no browse
 pnpm ghibli compile <id>                   # recompute hashes/staleness, write prompt.txt files, no browser
 pnpm ghibli references --project <id>      # browser opens; character+location reference images
 pnpm ghibli scenes --project <id>          # browser opens; per-scene image -> video, sequential
+#   [--video-timeout <seconds>]            # per-scene video wait (default 600). A timed-out render is
+#                                          # collected free on the next PLAIN re-run (no --force), so
+#                                          # raising this only trades wall-clock, never credits
 pnpm ghibli run --project <id>             # compile+references+scenes (one browser session) then compose; --skip-compose to stop after scenes
 pnpm ghibli compose --project <id>         # just the assembly step: scene clips -> final/film.mp4 (local FFmpeg, no browser, no credits)
 pnpm ghibli status <id>                    # print pipeline-state.json as a table, no browser

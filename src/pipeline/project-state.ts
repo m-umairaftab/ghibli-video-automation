@@ -43,6 +43,16 @@ export const SceneStateSchema = z.object({
   startedAt: z.string().optional(),
   completedAt: z.string().optional(),
   error: z.string().optional(),
+  /**
+   * Resume point for a video render that Flow ACCEPTED (and charged for) but
+   * had not finished when the run's wait window expired — Flow's queue can run
+   * for hours. Holds the canvas clip-tile labels as they were immediately
+   * before the animate prompt was sent, so a later run can diff the canvas,
+   * find the finished clip and download it for free instead of paying for the
+   * same render twice. Cleared the moment a video is saved for the scene.
+   */
+  pendingVideoBaseline: z.array(z.string()).optional(),
+  videoRequestedAt: z.string().optional(),
 });
 export type SceneState = z.infer<typeof SceneStateSchema>;
 

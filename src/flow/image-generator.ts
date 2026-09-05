@@ -950,6 +950,17 @@ export class FlowImageGenerator {
           if (!map.has(nameMatch[1])) map.set(nameMatch[1], src);
           continue;
         }
+        // Current scheme (confirmed live 2026-09-04): every generated asset is
+        // served as `https://flow.google.com/asb/<opaque id>` with an optional
+        // `=s<N>-rw` size suffix. The id before the `=` is the stable key. This
+        // replaced the `media.getMediaUrlRedirect?name=<uuid>` form above, which
+        // no longer appears anywhere — without this branch every asset fell
+        // through to the much looser "any newly visible <img>" fallback.
+        const asbMatch = src.match(/\/asb\/([A-Za-z0-9_-]{16,})/);
+        if (asbMatch) {
+          if (!map.has(asbMatch[1])) map.set(asbMatch[1], src);
+          continue;
+        }
         if (src.includes('googleusercontent.com/') && !src.includes('=s32') && !src.includes('avatar')) {
           const key = src.split('=')[0];
           if (!map.has(key)) map.set(key, src);

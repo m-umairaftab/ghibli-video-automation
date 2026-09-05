@@ -1,6 +1,6 @@
 import chalk from 'chalk';
 import { ScenePipelineRunner } from '../../pipeline/scene-pipeline.js';
-import { resolveBrowserEngine } from '../shared.js';
+import { resolveBrowserEngine, resolveVideoTimeoutMs } from '../shared.js';
 
 export interface ScenesOptions {
   project: string;
@@ -9,6 +9,7 @@ export interface ScenesOptions {
   force?: boolean;
   debug?: boolean;
   browser?: string;
+  videoTimeout?: string;
 }
 
 export async function scenesCommand(options: ScenesOptions): Promise<void> {
@@ -16,6 +17,7 @@ export async function scenesCommand(options: ScenesOptions): Promise<void> {
     projectId: options.project,
     debug: options.debug,
     browserEngine: resolveBrowserEngine(options.browser),
+    videoTimeoutMs: resolveVideoTimeoutMs(options.videoTimeout),
   });
 
   let result;

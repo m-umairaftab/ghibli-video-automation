@@ -6,7 +6,7 @@ import { ScenePipelineRunner } from '../../pipeline/scene-pipeline.js';
 import { FilmComposer } from '../../compose/composer.js';
 import { BrowserManager } from '../../browser/context.js';
 import { ensureBrowserSession } from '../../pipeline/browser-session.js';
-import { compileOrExit, resolveBrowserEngine } from '../shared.js';
+import { compileOrExit, resolveBrowserEngine, resolveVideoTimeoutMs } from '../shared.js';
 import { DEFAULT_FLOW_URL } from '../../core/config.js';
 
 export interface RunOptions {
@@ -14,6 +14,7 @@ export interface RunOptions {
   debug?: boolean;
   skipCompose?: boolean;
   browser?: string;
+  videoTimeout?: string;
 }
 
 /**
@@ -46,7 +47,12 @@ export async function runCommand(options: RunOptions): Promise<void> {
 
   const browserEngine = resolveBrowserEngine(options.browser);
   const refGenerator = new MasterReferenceGenerator({ projectId: options.project, debug: options.debug, browserEngine });
-  const sceneRunner = new ScenePipelineRunner({ projectId: options.project, debug: options.debug, browserEngine });
+  const sceneRunner = new ScenePipelineRunner({
+    projectId: options.project,
+    debug: options.debug,
+    browserEngine,
+    videoTimeoutMs: resolveVideoTimeoutMs(options.videoTimeout),
+  });
   const composer = new FilmComposer({ projectId: options.project });
 
   const refPlan = refGenerator.planReferences();

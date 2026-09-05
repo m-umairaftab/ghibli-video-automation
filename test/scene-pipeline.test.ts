@@ -28,8 +28,10 @@ const PROJECT_ID = 'proj';
 
 interface SetupOpts {
   refsGenerated?: boolean;
-  scene2?: { status: string; attempts?: number };
+  scene2?: { status: string; attempts?: number; pendingVideoBaseline?: string[] };
   writeScene2Media?: boolean;
+  /** Keyframe on disk but no clip — the state a queued-but-unfinished render leaves behind. */
+  writeScene2ImageOnly?: boolean;
   allScenesComplete?: boolean;
   flowWorkspaceUrl?: string;
 }
@@ -78,7 +80,12 @@ function setupProject(opts: SetupOpts = {}): void {
       attempts: opts.scene2.attempts ?? 0,
       imagePath: 'scenes/scene-02/image.png',
       videoPath: 'scenes/scene-02/video.mp4',
+      ...(opts.scene2.pendingVideoBaseline ? { pendingVideoBaseline: opts.scene2.pendingVideoBaseline } : {}),
     };
+  }
+
+  if (opts.writeScene2ImageOnly) {
+    fs.writeFileSync(path.join(projDir, 'scenes', 'scene-02', 'image.png'), PNG_MAGIC);
   }
 
   if (opts.writeScene2Media) {
@@ -268,5 +275,128 @@ describe('ScenePipelineRunner — timeout-vs-other-failure continuation behavior
     expect(byNum.get(1)).toBe('COMPLETED');
     expect(byNum.get(2)).toBe('FAILED');
     expect(byNum.has(3)).toBe(false); // <-- never reached
+  });
+});
+
+/**
+ * Flow's render queue can outlast any single run's wait window (observed:
+ * hours), and the clip that eventually lands has already been paid for. A run
+ * that timed out therefore records the canvas baseline it took just before
+ * sending the prompt, and the next run must COLLECT that finished clip instead
+ * of paying for the same render a second time.
+ */
+describe('ScenePipelineRunner — collecting a render that was still queued when the last run gave up', () => {
+  beforeEach(() => {
+    if (fs.existsSync(tmpRoot)) fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.mkdirSync(tmpRoot, { recursive: true });
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    if (fs.existsSync(tmpRoot)) fs.rmSync(tmpRoot, { recursive: true, force: true });
+    vi.restoreAllMocks();
+  });
+
+  /** Only scene 2 is in play; its keyframe is already on disk, its clip is not. */
+  function stubForResume() {
+    (browserSession.ensureBrowserSession as any).mockResolvedValue({ __fakePage: true });
+    vi.spyOn(FlowImageGenerator, 'verifyNoBillingModals').mockResolvedValue(undefined);
+    vi.spyOn(BrowserManager.prototype, 'captureErrorScreenshot').mockResolvedValue('');
+    vi.spyOn(MediaValidator, 'validateImage').mockReturnValue({ valid: true, sizeBytes: 1024 } as any);
+    vi.spyOn(MediaValidator, 'validateVideo').mockImplementation(
+      (p: string) => (fs.existsSync(p) ? { valid: true, sizeBytes: 1024, durationSeconds: 10 } : { valid: false, sizeBytes: 0, error: 'missing' }) as any
+    );
+  }
+
+  function readSceneState(sceneNumber: number): any {
+    const raw = fs.readFileSync(path.join(tmpRoot, PROJECT_ID, 'pipeline-state.json'), 'utf-8');
+    return JSON.parse(raw).scenes[String(sceneNumber)];
+  }
+
+  it('downloads the queued clip and never spends a second generation', async () => {
+    setupProject({ refsGenerated: true, scene2: { status: 'VIDEO_GENERATING', pendingVideoBaseline: ['old clip'] }, writeScene2ImageOnly: true });
+    stubForResume();
+
+    const collect = vi.spyOn(FlowVideoGenerator, 'collectPendingVideo').mockImplementation(async (_page: any, options: any) => {
+      fs.writeFileSync(options.outputPath, Buffer.alloc(1024, 1));
+      return true;
+    });
+    const generate = vi.spyOn(FlowVideoGenerator, 'generateVideoFromImage');
+
+    const runner = new ScenePipelineRunner({ projectId: PROJECT_ID, projectsDir: tmpRoot });
+    const result = await runner.run({ only: [2] });
+
+    expect(result.summaries[0].status).toBe('COMPLETED');
+    expect(collect).toHaveBeenCalledTimes(1);
+    expect(collect.mock.calls[0][1].baselineTileLabels).toEqual(['old clip']);
+    expect(generate).not.toHaveBeenCalled(); // <-- the whole point: no second render, no credits
+  });
+
+  it('clears the resume point once the clip is on disk', async () => {
+    setupProject({ refsGenerated: true, scene2: { status: 'VIDEO_GENERATING', pendingVideoBaseline: ['old clip'] }, writeScene2ImageOnly: true });
+    stubForResume();
+    vi.spyOn(FlowVideoGenerator, 'collectPendingVideo').mockImplementation(async (_page: any, options: any) => {
+      fs.writeFileSync(options.outputPath, Buffer.alloc(1024, 1));
+      return true;
+    });
+
+    await new ScenePipelineRunner({ projectId: PROJECT_ID, projectsDir: tmpRoot }).run({ only: [2] });
+
+    expect(readSceneState(2).pendingVideoBaseline).toBeUndefined();
+  });
+
+  it('falls through to a real generation when the render still is not ready', async () => {
+    setupProject({ refsGenerated: true, scene2: { status: 'VIDEO_GENERATING', pendingVideoBaseline: ['old clip'] }, writeScene2ImageOnly: true });
+    stubForResume();
+
+    vi.spyOn(FlowVideoGenerator, 'collectPendingVideo').mockResolvedValue(false);
+    const generate = vi.spyOn(FlowVideoGenerator, 'generateVideoFromImage').mockImplementation(async (_page: any, options: any) => {
+      fs.writeFileSync(options.outputPath, Buffer.alloc(1024, 1));
+      return { videoPath: options.outputPath, flowWorkspaceUrl: WORKSPACE_URL };
+    });
+
+    const result = await new ScenePipelineRunner({ projectId: PROJECT_ID, projectsDir: tmpRoot }).run({ only: [2] });
+
+    expect(generate).toHaveBeenCalledTimes(1);
+    expect(result.summaries[0].status).toBe('COMPLETED');
+  });
+
+  it('persists the resume point BEFORE the wait, so a timeout still leaves the render collectable', async () => {
+    setupProject({ refsGenerated: true, scene2: { status: 'IMAGE_DONE' }, writeScene2ImageOnly: true });
+    stubForResume();
+
+    vi.spyOn(FlowVideoGenerator, 'generateVideoFromImage').mockImplementation(async (_page: any, options: any) => {
+      options.onGenerationRequested?.(['clip that already existed']);
+      throw new FlowGenerationTimeoutError('Flow accepted the animation request but no downloadable clip appeared in time.');
+    });
+
+    const result = await new ScenePipelineRunner({ projectId: PROJECT_ID, projectsDir: tmpRoot }).run({ only: [2] });
+
+    expect(result.summaries[0].status).toBe('FAILED');
+    const scene = readSceneState(2);
+    expect(scene.pendingVideoBaseline).toEqual(['clip that already existed']);
+    expect(scene.videoRequestedAt).toBeTruthy();
+  });
+
+  it('ignores a stale resume point when --force asks for a genuinely new render', async () => {
+    setupProject({ refsGenerated: true, scene2: { status: 'VIDEO_GENERATING', pendingVideoBaseline: ['old clip'] }, writeScene2ImageOnly: true });
+    stubForResume();
+
+    const collect = vi.spyOn(FlowVideoGenerator, 'collectPendingVideo').mockResolvedValue(false);
+    vi.spyOn(FlowImageGenerator, 'generateImage').mockImplementation(async (_page: any, _prompt: any, options: any) => {
+      fs.mkdirSync(path.dirname(options.outputPath), { recursive: true });
+      fs.writeFileSync(options.outputPath, Buffer.concat([PNG_MAGIC, Buffer.from(options.outputPath)]));
+      return { imagePath: options.outputPath, flowWorkspaceUrl: WORKSPACE_URL };
+    });
+    const generate = vi.spyOn(FlowVideoGenerator, 'generateVideoFromImage').mockImplementation(async (_page: any, options: any) => {
+      fs.writeFileSync(options.outputPath, Buffer.alloc(1024, 1));
+      return { videoPath: options.outputPath, flowWorkspaceUrl: WORKSPACE_URL };
+    });
+
+    const result = await new ScenePipelineRunner({ projectId: PROJECT_ID, projectsDir: tmpRoot }).run({ only: [2], force: true });
+
+    expect(result.summaries[0].status).toBe('COMPLETED'); // the video branch really was reached
+    expect(generate).toHaveBeenCalledTimes(1);
+    expect(collect).not.toHaveBeenCalled();
   });
 });

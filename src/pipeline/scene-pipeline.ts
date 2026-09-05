@@ -37,6 +37,13 @@ export interface ScenePipelineOptions {
   flowUrl?: string;
   headless?: boolean;
   debug?: boolean;
+  /**
+   * How long to keep waiting for one scene's clip before giving up on it.
+   * Defaults to DEFAULT_VIDEO_TIMEOUT_MS. Raising it is safe: a run that times
+   * out no longer loses the render (the queued request is recorded and the
+   * next run downloads it for free), so this only trades wall-clock patience.
+   */
+  videoTimeoutMs?: number;
 }
 
 export interface ScenesRunOptions {
@@ -84,6 +91,7 @@ export class ScenePipelineRunner {
   private flowUrl: string;
   private headless: boolean;
   private debug: boolean;
+  private videoTimeoutMs: number;
 
   constructor(options: ScenePipelineOptions) {
     this.projectId = options.projectId;
@@ -92,6 +100,7 @@ export class ScenePipelineRunner {
     this.flowUrl = options.flowUrl || DEFAULT_FLOW_URL;
     this.headless = options.headless ?? false;
     this.debug = options.debug ?? false;
+    this.videoTimeoutMs = options.videoTimeoutMs ?? DEFAULT_VIDEO_TIMEOUT_MS;
   }
 
   /**
@@ -229,6 +238,9 @@ export class ScenePipelineRunner {
     for (const p of sceneImagePathByNumber.values()) {
       if (fs.existsSync(p)) knownExistingSceneImages.add(p);
     }
+    const sceneVideoPathByNumber = new Map<number, string>(
+      story.scenes.map((s) => [s.sceneNumber, path.join(this.projectStore.sceneDir(this.projectId, s.sceneNumber), 'video.mp4')])
+    );
 
     try {
       for (let idx = 0; idx < targetSceneNumbers.length; idx++) {
@@ -324,21 +336,52 @@ export class ScenePipelineRunner {
             stateManager.updateScene(n, { status: 'VIDEO_GENERATING' });
             await FlowImageGenerator.verifyNoBillingModals(page);
 
-            const vidResult = await FlowVideoGenerator.generateVideoFromImage(page, {
-              imagePath,
-              motionPrompt: compiled.videoPrompt,
-              durationSeconds: scene.durationSeconds,
-              outputPath: videoPath,
-              logsDir,
-              timeoutMs: DEFAULT_VIDEO_TIMEOUT_MS,
-              debug: this.debug,
-              flowWorkspaceUrl: state.flowWorkspaceUrl,
-              model: story.config.videoModel,
-              voiceReferences: compiled.requiredVoiceReferences,
-            });
+            // A render this project already requested (and was charged for) on
+            // an earlier run may simply have still been in Flow's queue when
+            // that run's wait window expired. Collect it for free before even
+            // considering paying for the same clip a second time.
+            const pendingBaseline = state.scenes[String(n)]?.pendingVideoBaseline;
+            let recovered = false;
+            // Other scenes' already-produced clips, hashed fresh every time a
+            // download is about to be accepted — Flow's canvas tile-diffing can
+            // mis-identify an already-used tile as "new" (confirmed live,
+            // lantern-lake scene 4: byte-identical to scene 3's clip), so any
+            // download — resumed OR freshly generated — must be rejected if it
+            // matches another scene's file, not just the resume path.
+            const otherSceneVideoHashes = (): string[] =>
+              [...sceneVideoPathByNumber.entries()]
+                .filter(([num, p]) => num !== n && fs.existsSync(p))
+                .map(([, p]) => FlowImageGenerator.getHash(p));
+            if (pendingBaseline && !options.force && !imageWasRegenerated) {
+              console.log(chalk.cyan(`↻ Scene ${n} already has a render queued in Flow — trying to download it before generating again...`));
+              recovered = await FlowVideoGenerator.collectPendingVideo(page, {
+                baselineTileLabels: pendingBaseline,
+                outputPath: videoPath,
+                flowWorkspaceUrl: state.flowWorkspaceUrl,
+                rejectHashes: otherSceneVideoHashes(),
+              });
+            }
 
-            if (vidResult.flowWorkspaceUrl && vidResult.flowWorkspaceUrl !== state.flowWorkspaceUrl) {
-              state = stateManager.setFlowWorkspaceUrl(vidResult.flowWorkspaceUrl);
+            if (!recovered) {
+              const vidResult = await FlowVideoGenerator.generateVideoFromImage(page, {
+                imagePath,
+                motionPrompt: compiled.videoPrompt,
+                durationSeconds: scene.durationSeconds,
+                outputPath: videoPath,
+                logsDir,
+                timeoutMs: this.videoTimeoutMs,
+                debug: this.debug,
+                flowWorkspaceUrl: state.flowWorkspaceUrl,
+                model: story.config.videoModel,
+                voiceReferences: compiled.requiredVoiceReferences,
+                onGenerationRequested: (baselineTileLabels) =>
+                  stateManager.updateScene(n, { pendingVideoBaseline: baselineTileLabels, videoRequestedAt: new Date().toISOString() }),
+                rejectHashes: otherSceneVideoHashes(),
+              });
+
+              if (vidResult.flowWorkspaceUrl && vidResult.flowWorkspaceUrl !== state.flowWorkspaceUrl) {
+                state = stateManager.setFlowWorkspaceUrl(vidResult.flowWorkspaceUrl);
+              }
             }
 
             const postVidCheck = MediaValidator.validateVideo(videoPath, scene.durationSeconds, DEFAULT_VIDEO_DURATION_TOLERANCE_S);
@@ -349,7 +392,15 @@ export class ScenePipelineRunner {
             summary.videoSizeMb = postVidCheck.sizeBytes / 1024 / 1024;
             summary.videoDurationSec = postVidCheck.durationSeconds || scene.durationSeconds;
             summary.status = 'COMPLETED';
-            stateManager.updateScene(n, { status: 'COMPLETED', videoPath: path.relative(projDir, videoPath), completedAt: new Date().toISOString(), error: undefined });
+            stateManager.updateScene(n, {
+              status: 'COMPLETED',
+              videoPath: path.relative(projDir, videoPath),
+              completedAt: new Date().toISOString(),
+              error: undefined,
+              // The queued render has been collected — nothing left to resume.
+              pendingVideoBaseline: undefined,
+              videoRequestedAt: undefined,
+            });
           }
 
           summaries.push(summary);
@@ -375,7 +426,10 @@ export class ScenePipelineRunner {
             break; // Sequential — do not run subsequent scenes past a non-timeout failure.
           }
           console.log(
-            chalk.yellow(`⏭️  Scene ${n} timed out waiting for Flow — continuing to the next scene. Retry it later with --only ${n} --force.`)
+            chalk.yellow(
+              `⏭️  Scene ${n} timed out waiting for Flow — continuing to the next scene. The render is queued, not lost: ` +
+                `re-run \`--only ${n}\` later and the finished clip is downloaded for free (do NOT add --force, that pays for it twice).`
+            )
           );
         }
 

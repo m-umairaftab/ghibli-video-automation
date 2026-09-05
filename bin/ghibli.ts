@@ -85,6 +85,7 @@ program
   .option('--only <sceneNumbers>', 'Comma-separated scene numbers to restrict to')
   .option('--from <sceneNumber>', 'Run every scene numbered >= this')
   .option('-f, --force', 'Regenerate even if valid media already exists')
+  .option('--video-timeout <seconds>', "How long to wait for one scene's clip before moving on (default 600); a timed-out render is collected free on the next run")
   .option('-d, --debug', 'Keep browser open on failure for manual inspection')
   .option('-b, --browser <engine>', 'Browser engine: chrome (default) or safari', 'chrome')
   .action(async (options) => {
@@ -102,6 +103,7 @@ program
   .requiredOption('-p, --project <projectId>', 'Project ID')
   .option('-d, --debug', 'Keep browser open on failure for manual inspection')
   .option('--skip-compose', 'Stop after scenes; do not assemble the final film')
+  .option('--video-timeout <seconds>', "How long to wait for one scene's clip before moving on (default 600); a timed-out render is collected free on the next run")
   .option('-b, --browser <engine>', 'Browser engine: chrome (default) or safari', 'chrome')
   .action(async (options) => {
     try {

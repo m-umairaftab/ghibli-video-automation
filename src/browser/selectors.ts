@@ -74,6 +74,7 @@ export const FLOW_SELECTORS = {
     // exactly "arrow_forward" (NOT "arrow_forward_ios", which is the assistant
     // "Show thinking" expander — matching that one silently no-ops the submit).
     generateButton: [
+      'button[aria-label="Start generation" i]', // current Flow UI (2026-09)
       'button[aria-label="Create" i]:has(i)',
       'button:has(i:text-is("arrow_forward"))',
       'button:has(i:text-is("send"))',
@@ -112,6 +113,7 @@ export const FLOW_SELECTORS = {
       'button:has(i:text-is("apps_spark_2"))',
     ],
     newSession: [
+      '[aria-label="Start new session" i]', // current Flow UI (2026-09)
       'button:has-text("New session")',
       'button[aria-label*="New session" i]',
       'button:has(i:text-is("edit_square"))',
@@ -239,6 +241,10 @@ export const FLOW_SELECTORS = {
       'div[class*="thumbnail" i] img',
       'img',
     ],
+    // NOTE: as of 2026-09 Flow mounts NO <video> element at all — a finished
+    // clip is a poster <img> inside <flow-video-tile>, and its bytes are only
+    // reachable through the media view's own download control. See
+    // src/flow/video-assets.ts; these stay only as a legacy diagnostic.
     generatedVideo: [
       'video[src^="blob:"]',
       'video[src*="googleusercontent.com"]',
@@ -253,6 +259,30 @@ export const FLOW_SELECTORS = {
       'a[download]',
       '[role="button"]:has-text("Download")',
     ],
+  },
+
+  // Media Detail View — a just-opened clip tile's "Download"/"Download media"
+  // TOOLBAR BUTTON is present and clickable REGARDLESS of whether the render
+  // has actually finished — clicking it while the clip is still a placeholder
+  // fails with "Failed to download media" (confirmed live 2026-09-05,
+  // lantern-lake scene 5: a freshly-opened tile showed a grey placeholder
+  // frame with "Exporting your scene..." then a "Queued" card, and a download
+  // click there failed exactly this way — the SAME video succeeded once fully
+  // rendered). So button visibility is not a readiness signal in this view;
+  // these text/state indicators are what to wait out first.
+  mediaDetail: {
+    // Deliberately NOT /generating|rendering|processing/: this view renders the
+    // scene's own prompt text in its side panel, so a broad word match would
+    // read the prompt itself as a busy state and never let a download through.
+    notReadyIndicators: ['text=/exporting your scene/i', 'text=/^queued$/i'],
+    downloadFailedToast: ['text=/failed to download media/i'],
+    /**
+     * Present only once the media view itself has rendered — proof a readiness
+     * poll is inspecting /edit/<mediaId> and not the canvas it was clicked
+     * from. Verified live 2026-09-05: the label is "Done editing scene"; a
+     * plain "Done" match finds nothing here.
+     */
+    viewReady: ['[aria-label="Done editing scene"]'],
   },
 
   // Credit Safety & Paywall Protection (DO NOT CLICK)

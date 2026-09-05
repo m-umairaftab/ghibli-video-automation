@@ -87,6 +87,11 @@ export async function importVideoCommand(sceneNumberArg: string, options: Import
     videoPath: path.relative(projDir, targetPath),
     completedAt: new Date().toISOString(),
     error: undefined,
+    // The clip is in hand — drop the resume point, exactly as the automated
+    // path does on success. Left behind, it would send a later re-run of this
+    // scene diffing the canvas for a queued render that has already landed.
+    pendingVideoBaseline: undefined,
+    videoRequestedAt: undefined,
   });
 
   console.log(
