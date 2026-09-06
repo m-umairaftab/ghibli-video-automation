@@ -1,1 +1,327 @@
 # ghibli-video-automation
+
+Local, developer-friendly AI video production system. One persistent project
+under `projects/<id>/` maps to one persistent Google Flow workspace, driven by
+Playwright browser automation (never a paid API).
+
+See [CLAUDE.md](CLAUDE.md) for the full architecture, hard constraints, and
+empirical findings about Flow's behavior. This file is the **command
+reference** — every `ghibli` CLI command, what it's for, its full syntax, and
+a copy-pasteable example.
+
+All commands are run as `pnpm ghibli <command> ...` from the project root.
+
+---
+
+## Command index
+
+| Command | Purpose |
+|---|---|
+| [`init`](#init) | Scaffold a new project directory |
+| [`validate`](#validate) | Schema + content-safety lint check |
+| [`compile`](#compile) | Recompute hashes, write Flow prompt files |
+| [`references`](#references) | Generate character/location reference images |
+| [`scenes`](#scenes) | Generate per-scene keyframe images + videos |
+| [`run`](#run) | Full pipeline: compile → references → scenes → compose |
+| [`compose`](#compose) | Assemble scene clips into the final film |
+| [`status`](#status) | Print pipeline state as a table |
+| [`character`](#character) | Re-sync one character after editing it |
+| [`location`](#location) | Re-sync one location after editing it |
+| [`test-flow`](#test-flow) | Standalone Flow image smoke test |
+| [`test-video`](#test-video) | Standalone Flow image-to-video smoke test |
+| [`import-video`](#import-video) | Register a manually-downloaded scene video |
+
+---
+
+### `init`
+
+**Purpose:** Scaffold a new persistent production project (creates the
+`projects/<id>/` directory structure). Does **not** create `story.json` —
+that is authored directly (by Claude, in the coding session) right after.
+
+**Command:**
+```bash
+pnpm ghibli init <project-id> [-t, --theme <theme>]
+```
+
+**Example:**
+```bash
+pnpm ghibli init sakura-village --theme "a quiet spring festival in a mountain village"
+```
+
+---
+
+### `validate`
+
+**Purpose:** Schema validation + structural/content-safety lint of
+`story.json`. No browser, no credits. Always run this after editing
+`story.json` by hand.
+
+**Command:**
+```bash
+pnpm ghibli validate <project-id>
+```
+
+**Example:**
+```bash
+pnpm ghibli validate sakura-village
+```
+
+---
+
+### `compile`
+
+**Purpose:** Recomputes character/location/scene hashes, marks anything
+whose authored content changed as `STALE`, and writes the per-scene Flow
+prompt files. No browser, no credits. Run this after any `story.json` edit,
+before `references`/`scenes`/`run`.
+
+**Command:**
+```bash
+pnpm ghibli compile <project-id>
+```
+
+**Example:**
+```bash
+pnpm ghibli compile sakura-village
+```
+
+---
+
+### `references`
+
+**Purpose:** Generates (or validates existing) master reference images for
+every character and location. **Must complete before `scenes` can run** —
+`ScenePipelineRunner` hard-gates on every character/location referenced by a
+scene having `status: GENERATED`.
+
+**Command:**
+```bash
+pnpm ghibli references -p, --project <projectId> \
+  [--only <ids>] \
+  [-f, --force] \
+  [-d, --debug] \
+  [-b, --browser <chrome|safari>]
+```
+
+**Example:**
+```bash
+pnpm ghibli references --project sakura-village
+# Only regenerate two specific entities:
+pnpm ghibli references --project sakura-village --only char_grandmother,loc_cottage_interior --force
+```
+
+---
+
+### `scenes`
+
+**Purpose:** Generates each scene's keyframe image, then animates it into a
+video clip — one scene at a time, sequentially. Requires `references` to
+already be `GENERATED` for everything the scenes need.
+
+**Command:**
+```bash
+pnpm ghibli scenes -p, --project <projectId> \
+  [--only <sceneNumbers>] \
+  [--from <sceneNumber>] \
+  [-f, --force] \
+  [--video-timeout <seconds>] \
+  [-d, --debug] \
+  [-b, --browser <chrome|safari>]
+```
+
+**Example:**
+```bash
+# Run every scene in order:
+pnpm ghibli scenes --project sakura-village
+# Retry just scene 5 with a longer video wait:
+pnpm ghibli scenes --project sakura-village --only 5 --video-timeout 900
+# Resume from scene 7 onward:
+pnpm ghibli scenes --project sakura-village --from 7
+```
+
+---
+
+### `run`
+
+**Purpose:** The **all-in-one orchestrator** — this is the command that
+generates every scene automatically, one after another, in a single browser
+session: `compile` → `references` → `scenes` → `compose`. Idempotent and
+resumable: re-running it skips anything already `COMPLETED` and picks up
+where a previous run left off.
+
+**Command:**
+```bash
+pnpm ghibli run -p, --project <projectId> \
+  [--skip-compose] \
+  [--video-timeout <seconds>] \
+  [-d, --debug] \
+  [-b, --browser <chrome|safari>]
+```
+
+**Example:**
+```bash
+pnpm ghibli run --project sakura-village
+# Stop after scene generation, skip final film assembly:
+pnpm ghibli run --project sakura-village --skip-compose
+```
+
+---
+
+### `compose`
+
+**Purpose:** Assembles the already-generated per-scene `video.mp4` clips
+into one final `projects/<id>/final/film.mp4` — transitions, colour grade,
+audio loudness levelling, optional dialogue/music. **100% local FFmpeg, no
+browser, no Google Flow, no credits.** Safe to run any time without asking.
+
+**Command:**
+```bash
+pnpm ghibli compose -p, --project <projectId> \
+  [-f, --force] \
+  [--dry-run]
+```
+
+**Example:**
+```bash
+pnpm ghibli compose --project sakura-village
+# Preview the ffmpeg command without running it:
+pnpm ghibli compose --project sakura-village --dry-run
+```
+
+---
+
+### `status`
+
+**Purpose:** Prints `pipeline-state.json` as a readable table — which
+characters/locations/scenes are `GENERATED`/`COMPLETED`/`STALE`/`FAILED`. No
+browser, no credits. The first thing to run when picking a project back up.
+
+**Command:**
+```bash
+pnpm ghibli status <project-id>
+```
+
+**Example:**
+```bash
+pnpm ghibli status sakura-village
+```
+
+---
+
+### `character`
+
+**Purpose:** After hand-editing one character in `story.json`, recompiles
+and regenerates **just that character's** reference image — no need to
+re-run all of `references`.
+
+**Command:**
+```bash
+pnpm ghibli character <character-id> -p, --project <projectId> \
+  [-f, --force] \
+  [-d, --debug] \
+  [-b, --browser <chrome|safari>]
+```
+
+**Example:**
+```bash
+pnpm ghibli character char_grandmother --project sakura-village
+```
+
+---
+
+### `location`
+
+**Purpose:** Same as `character`, but for one location — recompiles and
+regenerates just that location's reference image after an edit.
+
+**Command:**
+```bash
+pnpm ghibli location <location-id> -p, --project <projectId> \
+  [-f, --force] \
+  [-d, --debug] \
+  [-b, --browser <chrome|safari>]
+```
+
+**Example:**
+```bash
+pnpm ghibli location loc_cottage_interior --project sakura-village
+```
+
+---
+
+### `test-flow`
+
+**Purpose:** Standalone smoke test — sends one image prompt to Google Flow
+and confirms the driver can still generate/extract an image. Independent of
+any project; useful for checking the automation still works after a Flow UI
+change, without touching real project state.
+
+**Command:**
+```bash
+pnpm ghibli test-flow [prompt] \
+  [-d, --debug] \
+  [-b, --browser <chrome|safari>]
+```
+
+**Example:**
+```bash
+pnpm ghibli test-flow "a small orange cat sitting on a windowsill, studio ghibli style"
+```
+
+---
+
+### `test-video`
+
+**Purpose:** Standalone smoke test for image-to-video generation (Veo/Omni).
+Independent of any project — useful for confirming the video-download flow
+still works after a Flow UI change.
+
+**Command:**
+```bash
+pnpm ghibli test-video \
+  [-p, --prompt <prompt>] \
+  [-i, --image <imagePath>] \
+  [-d, --debug] \
+  [-b, --browser <chrome|safari>]
+```
+
+**Example:**
+```bash
+pnpm ghibli test-video --image ./scratch/test-frame.png --prompt "gentle wind moves the curtains"
+```
+
+---
+
+### `import-video`
+
+**Purpose:** Fallback/escape hatch for when a scene's video render outlasted
+the run's wait window and was downloaded by hand from Flow's own UI instead
+of by the automation. Validates the file and updates `pipeline-state.json` —
+no browser, no new generation, no credits spent.
+
+**Command:**
+```bash
+pnpm ghibli import-video <scene-number> -p, --project <projectId> \
+  [-f, --file <path>]
+```
+
+**Example:**
+```bash
+# File already saved at scenes/scene-05/video.mp4:
+pnpm ghibli import-video 5 --project sakura-village
+# File downloaded somewhere else:
+pnpm ghibli import-video 5 --project sakura-village --file ~/Downloads/flow-clip.mp4
+```
+
+---
+
+## Typical end-to-end flow
+
+```bash
+pnpm ghibli init sakura-village --theme "a quiet spring festival"
+# ... Claude authors projects/sakura-village/story.json ...
+pnpm ghibli validate sakura-village
+pnpm ghibli run --project sakura-village
+pnpm ghibli status sakura-village
+```

@@ -4,6 +4,24 @@ Local, developer-friendly AI video production system. One persistent project
 under `projects/<id>/` maps to one persistent Google Flow workspace, driven by
 Playwright browser automation (never a paid API).
 
+## README.md is the canonical CLI command reference — keep it in sync
+
+[README.md](README.md) documents every `ghibli` CLI command: its purpose, its
+full syntax (including every flag), and a copy-pasteable example. It must stay
+a complete, accurate mirror of `bin/ghibli.ts`.
+
+- **Whenever a command is added, renamed, or has a flag added/removed/changed
+  in `bin/ghibli.ts`**, update README.md in the same change — add/update that
+  command's entry (purpose + command syntax + example) and its row in the
+  command index table at the top of the file. Do this before considering the
+  change done; don't defer it or leave it for "later."
+- Do not put command documentation anywhere else (not only in CLAUDE.md, not
+  only in code comments) — README.md is the one place a user or a future
+  session should look first for "what commands exist and how do I use them."
+  CLAUDE.md stays focused on architecture, hard constraints, and empirical
+  findings; it may reference README.md for command syntax rather than
+  duplicating it.
+
 ## Hard constraints — never violate these
 
 - **No paid APIs, no Google Cloud billing, no credit purchases.** `FlowImageGenerator.verifyNoBillingModals`/paywall detection must stay intact on every generation call. If a billing/paywall UI element is ever detected, the correct behavior is to throw and halt — never click through it.
