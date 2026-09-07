@@ -26,7 +26,6 @@ export const DEFAULT_VIDEO_DURATION_TOLERANCE_S = 6;
 // /fx/tools/image-fx path now 302s to /fx/tools/flow?from=imagefx and pops a
 // one-time "Welcome to Flow" migration dialog — hit the canonical URL directly.
 export const DEFAULT_FLOW_URL = "https://labs.google/fx/tools/flow";
-export const DEFAULT_VIDEO_DURATION_SECONDS = 10;
 
 // ---------------------------------------------------------------------------
 // Video model. The E2E-validated production model is 'omni-1.1-flash' (~10s

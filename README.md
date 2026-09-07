@@ -25,9 +25,11 @@ All commands are run as `pnpm ghibli <command> ...` from the project root.
 | [`run`](#run) | Full pipeline: compile → references → scenes → compose |
 | [`compose`](#compose) | Assemble scene clips into the final film |
 | [`status`](#status) | Print pipeline state as a table |
+| [`projects`](#projects) | List every project with a scene/film-completion summary |
 | [`character`](#character) | Re-sync one character after editing it |
 | [`location`](#location) | Re-sync one location after editing it |
 | [`share-character`](#share-character) | Promote a character into the cross-project shared library |
+| [`share-location`](#share-location) | Promote a location into the cross-project shared library |
 | [`test-flow`](#test-flow) | Standalone Flow image smoke test |
 | [`test-video`](#test-video) | Standalone Flow image-to-video smoke test |
 | [`import-video`](#import-video) | Register a manually-downloaded scene video |
@@ -210,6 +212,27 @@ pnpm ghibli status sakura-village
 
 ---
 
+### `projects`
+
+**Purpose:** Lists every project under `projects/` with a one-line
+scene/film-completion summary (title, `N/M scenes complete`, whether the
+final film is composed). No browser, no credits. Use this to get a
+cross-project overview before drilling into one project's full detail with
+`status`; especially useful once several small daily-short projects exist
+alongside the longer weekly ones.
+
+**Command:**
+```bash
+pnpm ghibli projects
+```
+
+**Example:**
+```bash
+pnpm ghibli projects
+```
+
+---
+
 ### `character`
 
 **Purpose:** After hand-editing one character in `story.json`, recompiles
@@ -273,6 +296,33 @@ pnpm ghibli share-character <character-id> -p, --project <projectId> \
 **Example:**
 ```bash
 pnpm ghibli share-character char_dad --project weekly-story-01 --as char_dad
+```
+
+---
+
+### `share-location`
+
+**Purpose:** Same as `share-character`, but for locations — promotes an
+already-generated, approved location from one project into the
+cross-project `shared-locations/` library (see [CLAUDE.md](CLAUDE.md)
+"Shared character & location library"), so a recurring place (e.g. a
+family's own house) keeps the exact same look everywhere it's used. Reuse
+elsewhere is a plain local-file copy the next time `references`/`run` runs
+in another project, never a fresh Flow generation. Requires the location to
+already be `GENERATED` in the source project (run `references` there
+first). Refuses to overwrite an existing shared entry unless `--force` is
+passed.
+
+**Command:**
+```bash
+pnpm ghibli share-location <location-id> -p, --project <projectId> \
+  [--as <sharedId>] \
+  [-f, --force]
+```
+
+**Example:**
+```bash
+pnpm ghibli share-location loc_house_exterior --project weekly-story-01 --as loc_house_exterior
 ```
 
 ---

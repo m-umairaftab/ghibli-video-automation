@@ -91,7 +91,7 @@ export class LocationRegistry {
       `MASTER LOCATION REFERENCE ESTABLISHING BACKGROUND:`,
       `LOCATION: ${loc.name}`,
       `ENVIRONMENT & ARCHITECTURAL BLUEPRINT: ${canonicalDesc}`,
-      `COMPOSITION & FRAMING: Clean architectural background establishing shot, photorealistic environment photography, framed to fill the requested output aspect ratio. Absolutely zero human characters, zero character distractions. Pure environmental and structural layout.`,
+      `COMPOSITION & FRAMING: Clean architectural background establishing shot, photorealistic environment photography, framed to fill the requested output aspect ratio. The space is completely EMPTY and UNOCCUPIED — absolutely zero people, zero human figures, zero family/lifestyle-photography staging of any kind, anywhere in the frame, even in the far background or partially cropped at the edge. Do not compose this as a "family in front of their house" or any other people-plus-place photograph — pure environmental and structural layout only, as if the location were empty and no one lives there at this exact moment.`,
       `LIGHTING & COLOR: Soft natural cinematic ambient daylight, photorealistic material and texture detail, clean architectural lines.`,
       `STRICT ARCHITECTURAL LOCK: Exact building geometry, roof tiles and materials, wooden beams, window shapes, and surrounding landscape features. Master reference anchor for location consistency across all scenes.`,
       `NO TEXT OR ANNOTATIONS: Do not render any text, letters, words, numbers, labels, captions, titles, watermarks, logos or signage anywhere in the image. Absolutely no Japanese, Chinese, Korean or other non-Latin characters. Pure environment shot only.`,

@@ -8,9 +8,11 @@ import { scenesCommand } from '../src/cli/commands/scenes.js';
 import { runCommand } from '../src/cli/commands/run.js';
 import { composeCommand } from '../src/cli/commands/compose.js';
 import { statusCommand } from '../src/cli/commands/status.js';
+import { projectsCommand } from '../src/cli/commands/projects.js';
 import { characterSyncCommand } from '../src/cli/commands/character.js';
 import { locationSyncCommand } from '../src/cli/commands/location.js';
 import { shareCharacterCommand } from '../src/cli/commands/share-character.js';
+import { shareLocationCommand } from '../src/cli/commands/share-location.js';
 import { testFlowCommand } from '../src/cli/commands/test-flow.js';
 import { testVideoCommand } from '../src/cli/commands/test-video.js';
 import { importVideoCommand } from '../src/cli/commands/import-video.js';
@@ -144,6 +146,18 @@ program
   });
 
 program
+  .command('projects')
+  .description('List every project under projects/ with a one-line scene/film-completion summary (no browser)')
+  .action(async () => {
+    try {
+      await projectsCommand();
+    } catch (err: any) {
+      console.error('Projects error:', err.message || err);
+      process.exit(1);
+    }
+  });
+
+program
   .command('character')
   .description('Sync one character after editing story.json: recompile + regenerate just its reference')
   .argument('<character-id>', 'Character ID as it appears in story.json')
@@ -191,6 +205,24 @@ program
       await shareCharacterCommand(characterId, options);
     } catch (err: any) {
       console.error('Share-character error:', err.message || err);
+      process.exit(1);
+    }
+  });
+
+program
+  .command('share-location')
+  .description(
+    'Promote an already-generated, approved location from one project into shared-locations/ — reused by copy, not Flow regeneration, in any other project'
+  )
+  .argument('<location-id>', 'Location ID as it appears in the source project\'s story.json')
+  .requiredOption('-p, --project <projectId>', 'Source project ID (must already have this location GENERATED)')
+  .option('--as <sharedId>', 'ID to save it under in shared-locations/ (default: same as <location-id>)')
+  .option('-f, --force', 'Overwrite an existing shared-locations/ entry')
+  .action(async (locationId: string, options) => {
+    try {
+      await shareLocationCommand(locationId, options);
+    } catch (err: any) {
+      console.error('Share-location error:', err.message || err);
       process.exit(1);
     }
   });

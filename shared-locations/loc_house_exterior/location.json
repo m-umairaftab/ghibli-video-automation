@@ -1,0 +1,12 @@
+{
+  "id": "loc_house_exterior",
+  "name": "Ghar Ka Bahar Wala Hissa",
+  "environment": "Ek chhota, saaf ghar jo ek pursukoon middle-class mohalle mein hai, chhota sa lawn aur gate ke saath",
+  "architecture": "Do-manzila ghar, halka cream rang ki deewarain, lakdi ka main darwaza, chhoti khidkiyon par simple grills, ghar ke saamne chhota sa lawn",
+  "geography": "Shehar ke ek pursukoon rehaishi mohalle mein",
+  "weather": "Saaf, dhoop wala din",
+  "lighting": "Warm dopeher ki dhoop, halki chhaon aas-paas ke darakhton ki",
+  "colorPalette": "Cream, halka beige, wood brown, lawn ka halka hara",
+  "visualSignature": "Do-manzila cream rang ka ghar, chhota lawn, lakdi ka main darwaza",
+  "canonicalDescription": "Family ka ghar - ek do-manzila cream rang ka ghar jisme chhota sa lawn aur lakdi ka darwaza hai, ek pursukoon mohalle mein."
+}

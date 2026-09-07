@@ -461,6 +461,35 @@ film, not disconnected shots. `StoryCompiler.lint()` only checks these fields
 are *present* — making them narratively connect to the neighboring scenes is
 the author's (Claude's) job every time a story is written or edited.
 
+### Scene count and per-scene duration are story-driven, not fixed
+
+**Neither is a hard rule anywhere in the code** — `StorySchema.scenes` only
+requires `min(1)` (no maximum), and `Scene.durationSeconds` is just
+`z.number().positive()` (no fixed value, no shared cap across scenes).
+`totalDurationSeconds` is descriptive metadata only — nothing validates it
+against the sum of the scenes' own durations, so keep it honest by hand when
+authoring rather than assuming a check will catch a mismatch. Earlier
+projects (`rainy-cottage`, `lantern-lake`, `sakura-village`, the
+`family-cast` establishing scene) mostly landed on ~10 scenes of ~10s each,
+which reads as a common, reasonable REFERENCE POINT for a multi-scene weekly
+story — but that pattern was never enforced and should never be treated as
+a target to hit. Size both numbers to what the actual story needs:
+
+- **A daily short/punchline video** (see "Daily short/punchline videos"
+  below) is often genuinely 1-3 scenes — a single sharp beat doesn't need
+  padding out to a round number just to look like the other projects.
+- **A weekly/longer story** can run fewer, longer scenes (a handful of
+  unhurried 15-20s shots) or more, shorter ones (fifteen quick 6-8s beats),
+  whichever matches the pacing the narrative calls for — a hectic comedic
+  sequence and a slow atmospheric one shouldn't share the same per-scene
+  duration by default.
+- `scene.durationSeconds` also isn't a hard guarantee at generation time —
+  Flow's video models have no fixed-length control (`DEFAULT_VIDEO_DURATION_TOLERANCE_S`,
+  currently 6s, is how much a rendered clip may drift from the authored
+  target before `MediaValidator.validateVideo` rejects it) — so pick a
+  number that's a genuine target for the beat, not a precise edit point to
+  design around.
+
 ### Story content language — Roman Urdu/Hindi (permanent, as of 2026-09-07)
 
 **Every new story's narrative content is authored in Roman Urdu/Hindi (Latin
@@ -640,10 +669,13 @@ flags them:
 - **An insecurity → reassurance → payoff arc costs a handful of dialogue
   lines, not extra scenes.** Plant a doubt early (a hesitant question),
   answer it with a mentor reassurance mid-film, and resolve it with a closing
-  line that directly answers the earlier doubt. Keep total dialogue to
-  roughly 6-9 lines across a 10-scene film — this project's pacing is meant
-  to be carried by visuals/ASMR/motion, not dialogue density; don't turn a
-  quiet atmospheric short into a dialogue-heavy scene.
+  line that directly answers the earlier doubt. Keep total dialogue light
+  relative to the film's length (roughly 6-9 lines was right for a ~10-scene
+  weekly story; scale proportionally for a shorter or longer one, and for a
+  1-3 scene daily short that may mean just 1-2 lines or none at all) — this
+  project's pacing is meant to be carried by visuals/ASMR/motion, not
+  dialogue density; don't turn a quiet atmospheric short into a
+  dialogue-heavy scene.
 - **Never ask one clip to show an object deform, then self-correct.** For a
   "character messes up a physical task" beat (e.g. misfolding a lantern
   frame), show the mistake through body language and pacing — hands slow,
@@ -823,31 +855,35 @@ discovering it live mid-generation:
   same frock passed cleanly) or to adult women (Sara's kurta/hijab outfits
   were never an issue at any point in this project).
 
-## Shared character library (recurring cast across projects)
+## Shared character & location library (recurring cast and places across projects)
 
-As of 2026-09-07 this project also supports a **recurring cast that appears
-across many independent story projects** — the flagship use case is one
-family (husband, wife, their two children, and the husband's parents) as
-the standing "main characters," reused across both multi-scene weekly
-stories and quick daily 1-2-scene short/punchline videos. Any given story
-doesn't need the whole cast — one or two family members plus that story's
-own one-off characters (a shopkeeper, a neighbor, whoever) is completely
-normal.
+As of 2026-09-07 this project also supports **recurring characters AND
+locations that appear across many independent story projects** — the
+flagship use case is one family (husband, wife, their two children, and the
+husband's parents) as the standing "main characters," together with their
+own house, reused across both multi-scene weekly stories and quick daily
+1-2-scene short/punchline videos. Any given story doesn't need the whole
+cast or every room — one or two family members in one room of the house,
+plus that story's own one-off characters (a shopkeeper, a neighbor,
+whoever) and one-off locations, is completely normal. Locations followed
+characters in 2026-09-07 as a same-day, same-mechanism extension — every
+design point below applies identically to both unless stated otherwise.
 
 **The problem this solves**: "One Flow workspace per project, forever" (see
-Hard constraints above) means a character generated inside Project A's Flow
-workspace is not reachable from Project B's — there is no cross-project
-Flow-canvas-asset reuse, by design, and that's not changing. But master
-references were never actually tied to Flow-canvas reuse in the first
-place: `resolveReferencePaths` (`src/pipeline/scene-pipeline.ts`) already
-reads a character's reference image as a **plain local file path** from
-`pipeline-state.json`, and `attachReferenceImages` uploads that local file
-into whatever project's workspace is currently open — the same "Add
-ingredients"/upload mechanism used for every scene generation already. So
-reusing a character across projects only ever required keeping its
-approved reference image as a portable local file and uploading it fresh
-into each new project — exactly what a human would do by hand ("Add
-Media" → the file they'd downloaded and kept on their Mac), now automated.
+Hard constraints above) means a character or location generated inside
+Project A's Flow workspace is not reachable from Project B's — there is no
+cross-project Flow-canvas-asset reuse, by design, and that's not changing.
+But master references were never actually tied to Flow-canvas reuse in the
+first place: `resolveReferencePaths` (`src/pipeline/scene-pipeline.ts`)
+already reads a character's or location's reference image as a **plain
+local file path** from `pipeline-state.json`, and `attachReferenceImages`
+uploads that local file into whatever project's workspace is currently open
+— the same "Add ingredients"/upload mechanism used for every scene
+generation already. So reusing a character or location across projects only
+ever required keeping its approved reference image as a portable local file
+and uploading it fresh into each new project — exactly what a human would
+do by hand ("Add Media" → the file they'd downloaded and kept on their
+Mac), now automated.
 
 ### Folder layout
 
@@ -859,11 +895,21 @@ shared-characters/
                         flowVoiceName/voiceDescription/ttsVoice, etc. — everything a
                         story.json character entry needs, verbatim
     reference.png       the one approved master reference image for this character
+
+shared-locations/
+  <id>/
+    location.json       full Location-schema object (src/core/types.ts) — name,
+                         environment, architecture, geography, weather, lighting,
+                         colorPalette, visualSignature, canonicalDescription —
+                         everything a story.json location entry needs, verbatim
+    reference.png        the one approved master reference image for this location
 ```
 
-Sibling to `projects/`, not inside it — a shared character belongs to no
-single story. `SharedCharacterLibrary` (`src/storage/shared-character-library.ts`)
-is the only code that reads/writes this folder.
+Both sibling to `projects/`, not inside it — a shared character or location
+belongs to no single story. `SharedCharacterLibrary`
+(`src/storage/shared-character-library.ts`) and `SharedLocationLibrary`
+(`src/storage/shared-location-library.ts`) — near-identical classes, one per
+entity type — are the only code that reads/writes these two folders.
 
 **Populated 2026-09-07 — the family cast now exists.** Generated in the
 seed project `projects/family-cast/` (a "meet the family" establishing
@@ -909,96 +955,104 @@ holds every character used by that story, family members and one-off
 file there is just *sourced* differently (copied in, not Flow-generated);
 nothing about scene generation or prompt compilation changes.
 
-### How a story uses a shared character
+### How a story uses a shared character or location
 
-When authoring a story that includes a recurring cast member, **copy their
-`character.json` contents verbatim into that story's `characters[]` array**,
-keeping the same `id` — don't re-derive or paraphrase the bio from memory.
-The `id` match is the ONLY signal the pipeline uses to recognize a shared
-character; there is no separate schema flag, and `StorySchema`/
-`CharacterSchema` are completely unchanged by this feature. Getting the
-copy exactly right (not just "close") is what keeps the family looking and
-sounding identical across every story — a slightly reworded
-`canonicalDescription` doesn't affect image reuse (the pipeline never looks
-at that text for a shared character), but it would make an author's later
-mental model of the character subtly wrong, so copy it exactly anyway.
+When authoring a story that includes a recurring cast member or place,
+**copy their `character.json`/`location.json` contents verbatim into that
+story's `characters[]`/`locations[]` array**, keeping the same `id` — don't
+re-derive or paraphrase the bio/description from memory. The `id` match is
+the ONLY signal the pipeline uses to recognize a shared entity; there is no
+separate schema flag, and `StorySchema`/`CharacterSchema`/`LocationSchema`
+are completely unchanged by this feature. Getting the copy exactly right
+(not just "close") is what keeps the family — and their house — looking
+identical across every story: a slightly reworded `canonicalDescription`
+doesn't affect image reuse (the pipeline never looks at that text for a
+shared entity), but it would make an author's later mental model of it
+subtly wrong, so copy it exactly anyway.
 
 ### Pipeline behavior
 
-`MasterReferenceGenerator.syncSharedCharacters()` runs automatically —
-first thing, before anything else — inside `generate()` (so `pnpm ghibli
-references` and `pnpm ghibli character <id>` both get it for free) and is
-also called explicitly by `run` before its browser-need decision (so a
-project whose only pending reference work is shared characters never opens
-Flow at all). For every character in the story whose `id` matches an entry
-in `shared-characters/`:
+`MasterReferenceGenerator.syncSharedCharacters()` and
+`.syncSharedLocations()` — two near-identical methods, one per entity type
+— run automatically, first thing, before anything else, inside `generate()`
+(so `pnpm ghibli references` and `pnpm ghibli character`/`location <id>`
+all get it for free) and are also called explicitly by `run` before its
+browser-need decision (so a project whose only pending reference work is
+shared entities never opens Flow at all). For every character/location in
+the story whose `id` matches an entry in `shared-characters/`/`shared-locations/`:
 
 - Compares the shared library's `reference.png` hash against what's already
-  recorded for that character in this project's `pipeline-state.json`.
+  recorded for that entity in this project's `pipeline-state.json`.
   Identical → no-op (`UP_TO_DATE`). Different or missing → copies the file
-  into `projects/<id>/characters/<charId>.png` and marks it `GENERATED`.
+  into `projects/<id>/characters/<charId>.png` (or `locations/<locId>.png`)
+  and marks it `GENERATED`.
 - **Never goes through Flow, regardless of `--force`.** `buildTargets()`
-  excludes any shared-library character from the Flow-generation target
-  list entirely — it is invisible to `planReferences()`'s `pending`/
-  `skipped` bucketing, not merely skipped. This is deliberate: `--force` on
-  `references`/`character` means "I want a fresh Flow render," which must
-  never apply to a character whose whole point is staying visually
-  identical across every project that uses it. If a family member's
-  canonical look ever needs to change, that's a new `share-character
-  --force` promotion (see below) from wherever the new look was generated,
-  not a per-project regeneration.
-- A character with no matching `shared-characters/` entry is completely
+  excludes any shared-library character AND location from the
+  Flow-generation target list entirely — invisible to `planReferences()`'s
+  `pending`/`skipped` bucketing, not merely skipped. This is deliberate:
+  `--force` on `references`/`character`/`location` means "I want a fresh
+  Flow render," which must never apply to an entity whose whole point is
+  staying visually identical across every project that uses it. If a
+  canonical look ever needs to change, that's a new `share-character`/
+  `share-location --force` promotion (see below) from wherever the new look
+  was generated, not a per-project regeneration.
+- A character/location with no matching shared-library entry is completely
   unaffected — normal Flow generation, exactly as before this feature
   existed.
 
-### Promoting a character into the library
+### Promoting a character or location into the library
 
 `pnpm ghibli share-character <character-id> --project <p> [--as <sharedId>]
-[--force]` (`src/cli/commands/share-character.ts`) is the other half: once a
-character has been Flow-generated in some project and the look is approved,
-this copies that project's `characters/<id>.png` + the character's full
-story.json definition into `shared-characters/<sharedId or id>/` — no
-browser, no Flow, pure local file I/O. Refuses to overwrite an existing
-shared entry unless `--force` is passed, same spirit as the "no destructive
-resets" hard constraint: promoting a new look over an established family
-member's canonical image is a deliberate, one-time author decision, never
-an automatic side effect of generating a character somewhere. **Confirmed
-live 2026-09-07**: all six family members promoted cleanly from
-`family-cast` on the first attempt (see the table above).
+[--force]` (`src/cli/commands/share-character.ts`) and the equivalent
+`pnpm ghibli share-location <location-id> ...` (`share-location.ts`) are the
+other half: once an entity has been Flow-generated in some project and the
+look is approved, this copies that project's `characters/<id>.png`/
+`locations/<id>.png` + its full story.json definition into
+`shared-characters/`/`shared-locations/<sharedId or id>/` — no browser, no
+Flow, pure local file I/O. Refuses to overwrite an existing shared entry
+unless `--force` is passed, same spirit as the "no destructive resets" hard
+constraint: promoting a new look over an established canonical image is a
+deliberate, one-time author decision, never an automatic side effect of
+generating something somewhere. **Confirmed live 2026-09-07**: all six
+family members promoted cleanly from `family-cast` on the first attempt
+(see the table above); the location promotions that same day are documented
+in "Populating the house" below.
 
-### Revising an already-shared character's look
+### Revising an already-shared character's or location's look
 
 A real gap surfaced 2026-09-07 the first time a shared character needed a
-second look: `syncSharedCharacters()` (see "Pipeline behavior" above) runs
-unconditionally, so once a character's `shared-characters/<id>/` entry
-exists, re-running `references` in the SAME seed project just re-copies the
-OLD approved image back in — it never reaches Flow, because that id is no
-longer a Flow-generation target at all (by design). Editing the
-character's `appearance.*` in story.json and re-running `references` alone
-does NOT get you a new render; the sync path wins every time. To actually
-regenerate a shared character's canonical look:
+second look: `syncSharedCharacters()`/`syncSharedLocations()` (see
+"Pipeline behavior" above) run unconditionally, so once an entity's
+`shared-characters/`/`shared-locations/<id>/` entry exists, re-running
+`references` in the SAME seed project just re-copies the OLD approved image
+back in — it never reaches Flow, because that id is no longer a
+Flow-generation target at all (by design). Editing the entity's fields in
+story.json and re-running `references` alone does NOT get you a new render;
+the sync path wins every time. To actually regenerate a shared entity's
+canonical look:
 
-1. Temporarily move the WHOLE `shared-characters/` directory aside (e.g.
-   `mv shared-characters shared-characters.bak-<date>`, then `mkdir
-   shared-characters`) so `syncSharedCharacters()` finds nothing for any id
-   and every character falls back to normal Flow generation for this run.
-2. Edit the character(s) in story.json, `compile`, then `references
+1. Temporarily move the WHOLE `shared-characters/` and/or `shared-locations/`
+   directory aside (e.g. `mv shared-characters shared-characters.bak-<date>`,
+   then `mkdir shared-characters`) so the sync methods find nothing for any
+   id and every entity falls back to normal Flow generation for this run.
+2. Edit the entity/entities in story.json, `compile`, then `references
    --only <id> --force` — `--force` is needed even though the definition
    changed, because the earlier sync call already stamped
    `pipeline-state.json`'s `definitionHash` to match the (unchanged-looking)
    current story.json, so a plain run without `--force` sees "already
    generated, nothing changed" and skips it.
-3. Review the new image, then re-promote with `pnpm ghibli share-character
-   <id> --project <p> --force` (force is required this time — the entry
-   already exists) to update both files in `shared-characters/<id>/`.
+3. Review the new image, then re-promote with `pnpm ghibli share-character`/
+   `share-location <id> --project <p> --force` (force is required this
+   time — the entry already exists) to update both files in the shared
+   entry.
 4. Delete the temporary backup from step 1 once satisfied (or keep it as a
    manual rollback point — it's just a renamed directory, not a git
    artifact).
 
 No code fix was made for the underlying gap (an explicit "regenerate a
-shared character, bypassing sync just for this run" flag would be the
-clean fix) — this manual procedure was faster to reach for at the time.
-Worth building if this recurs often.
+shared entity, bypassing sync just for this run" flag would be the clean
+fix) — this manual procedure was faster to reach for at the time. Worth
+building if this recurs often.
 
 ### Daily short/punchline videos
 
@@ -1010,13 +1064,54 @@ full multi-scene weekly story, and drawing on the same shared family cast.
 "short" — everything else (content-safety lint, the transition-chain
 authoring discipline, aspect ratio, etc.) applies identically.
 
-### Currently character-only, not locations
+### Populating the house
 
-This mechanism only covers `Character`s (matching what was asked — a
-recurring family). `Location`s still always Flow-generate fresh per
-project. Extending `SharedCharacterLibrary`'s approach to locations (e.g. a
-recurring "the family's house") would be a small, analogous addition if
-that's ever needed — not built now because nothing has asked for it yet.
+**Populated 2026-09-07, same day as the family cast.** Generated in the
+same seed project (`projects/family-cast/`) and promoted into
+`shared-locations/` via `pnpm ghibli share-location`:
+
+| id | name |
+|---|---|
+| `loc_living_room` | Ghar Ka Living Room |
+| `loc_house_exterior` | Ghar Ka Bahar Wala Hissa (house exterior) |
+| `loc_bedroom_grandparents` | Dada Dadi Ka Kamra |
+| `loc_bedroom_parents` | Danish Sara Ka Kamra |
+| `loc_bedroom_kids` | Ali Zoya Ka Kamra |
+
+Unlike the family characters' `shared-characters/<id>/character.json`
+(deliberately kept English — see the table above), **every field in each
+`shared-locations/<id>/location.json` is in Roman Urdu/Hindi**, matching the
+general story-content language rule with no exception: `loc_living_room`
+was already in Roman Urdu/Hindi from when it was first authored and
+generated successfully (see "Story content language" above), which is
+itself the empirical evidence that resolved — for locations, at least —
+the "known risk, not yet tested" caveat about whether Flow parses Roman
+Urdu/Hindi visual descriptors as reliably as English ones for master
+reference image prompts.
+
+**Case study — `loc_house_exterior` generated real, unwanted people on the
+first attempt (2026-09-07).** The compiled prompt's existing "Absolutely
+zero human characters, zero character distractions" instruction was
+followed correctly by the other three (fully empty) locations but ignored
+for the exterior shot, which came back as a generic smiling family standing
+on the lawn in front of the house — a completely different family from the
+actual six, and a real defect (a location master reference must be pure
+environment; a scene later attaches the ACTUAL character references itself,
+per "Never auto-attach..." in Hard constraints). Root cause read as Flow
+defaulting to a common real-estate/lifestyle-photography convention ("happy
+family in front of their house") specifically for an exterior/front-yard
+framing — the other three, all interior room shots, had no such convention
+to fall into. Fixed by strengthening `LocationRegistry.buildMasterReferencePrompt`'s
+`COMPOSITION & FRAMING` line (`src/story/locations.ts`) — now explicitly
+says the space is "EMPTY and UNOCCUPIED," names the "family in front of
+their house" composition as something to actively avoid, and extends the
+no-people instruction to "even in the far background or partially cropped
+at the edge." Retried with only that wording changed (same location
+definition otherwise) and passed clean on the first attempt. **Takeaway**:
+an exterior/establishing shot of a place tied to a specific cast (a house,
+a shop, a school) is more prone to this than an interior room — call out
+"empty, no people, not a lifestyle photo" explicitly for that kind of
+location rather than trusting the shared negative-constraint line alone.
 
 ## Workflow
 
@@ -1033,6 +1128,7 @@ pnpm ghibli scenes --project <id>          # browser opens; per-scene image -> v
 pnpm ghibli run --project <id>             # compile+references+scenes (one browser session) then compose; --skip-compose to stop after scenes
 pnpm ghibli compose --project <id>         # just the assembly step: scene clips -> final/film.mp4 (local FFmpeg, no browser, no credits)
 pnpm ghibli status <id>                    # print pipeline-state.json as a table, no browser
+pnpm ghibli projects                       # list every project with a scene/film-completion summary, no browser
 pnpm ghibli character <id> --project <p>   # after editing one character in story.json: recompile + regenerate just that reference
 pnpm ghibli location <id> --project <p>    # same, for one location
 pnpm ghibli share-character <id> --project <p> [--as <sharedId>]  # promote an approved, GENERATED character into
@@ -1169,6 +1265,18 @@ non-zero). `pnpm ghibli compose` runs the same phase standalone.
     macOS / `say` missing → a warning, the line is left silent, nothing fails.
   - **Music** (`music.path`, relative to the project dir): bring your own track
     you have the right to use (e.g. CC0). A missing file is a blocker.
+  - **Per-scene sfx** (`Scene.sfx[]`, in `story.json` — a real audio file you
+    provide, e.g. a rain/thunder/footstep cue or a scene-specific music sting;
+    distinct from the global `compose.music` bed, which plays under the whole
+    film). Each entry is `{ path, timestampOffsetSeconds, gainDb }` — `path` is
+    relative to the project dir, same convention as `music.path`. Mixed into
+    that one scene's audio at its offset through the same `amix` pass as
+    synthesised dialogue (`audioPreprocessLines` in `filtergraph.ts` treats
+    dialogue and sfx as structurally identical "extra layers" — an input index,
+    a delay, a gain). A missing sfx file is a blocker, resolved by
+    `FilmComposer.resolveSfx` the same way `resolveMusic` resolves the music
+    bed (exists check + sha256, computed once at plan time — `composition.ts`
+    itself touches no filesystem).
 - **This FFmpeg build has no `drawtext` / `subtitles` / libass**, so there is
   no text rendering — no burnt-in title cards or subtitles. Don't add a
   compose feature that needs them without checking `ffmpeg -filters` first.
@@ -1176,7 +1284,8 @@ non-zero). `pnpm ghibli compose` runs the same phase standalone.
   probe alone is ~1-2 s, so never un-memoise them.
 - **Idempotent**: `pipeline-state.json` `final.compositionHash` covers the
   ordered scene video hashes + durations, the resolved compose config, the
-  dialogue lines (text hash + placement) and the music file hash + mix. The
+  dialogue lines (text hash + placement), every scene's sfx cues (file hash +
+  placement) and the music file hash + mix. The
   measured loudness values are *not* in the hash (they derive from the clip
   bytes, which are). An unchanged film is skipped; `--force` rebuilds;
   `--dry-run` prints the exact `ffmpeg` argv without running it. Never wipe

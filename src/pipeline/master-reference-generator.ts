@@ -5,10 +5,11 @@ import { BrowserManager, BrowserEngine } from '../browser/context.js';
 import { FlowImageGenerator } from '../flow/image-generator.js';
 import { ProjectStore } from '../storage/project-store.js';
 import { SharedCharacterLibrary } from '../storage/shared-character-library.js';
+import { SharedLocationLibrary } from '../storage/shared-location-library.js';
 import { MediaValidator } from './validator.js';
 import { Story } from '../core/types.js';
 import { StoryCompiler } from '../story/compiler.js';
-import { diffStory, EntityDiff, computeCharacterHash } from './dependency.js';
+import { diffStory, EntityDiff, computeCharacterHash, computeLocationHash } from './dependency.js';
 import { ProjectStateManager } from './project-state.js';
 import { ensureBrowserSession, resetWorkspaceForNext } from './browser-session.js';
 import { referenceNeedsGeneration, scenesInvalidatedByReferenceRegen } from './planning.js';
@@ -20,6 +21,8 @@ export interface MasterReferenceGeneratorOptions {
   projectsDir?: string;
   /** Override the `shared-characters/` base directory (tests point this at a temp dir). */
   sharedCharactersDir?: string;
+  /** Override the `shared-locations/` base directory (tests point this at a temp dir). */
+  sharedLocationsDir?: string;
   profileDir?: string;
   browserEngine?: BrowserEngine;
   flowUrl?: string;
@@ -28,6 +31,13 @@ export interface MasterReferenceGeneratorOptions {
 }
 
 export interface SharedCharacterSyncResult {
+  id: string;
+  name: string;
+  status: 'SYNCED' | 'UP_TO_DATE' | 'FAILED';
+  error?: string;
+}
+
+export interface SharedLocationSyncResult {
   id: string;
   name: string;
   status: 'SYNCED' | 'UP_TO_DATE' | 'FAILED';
@@ -85,6 +95,7 @@ export class MasterReferenceGenerator {
   private projectId: string;
   private projectStore: ProjectStore;
   private sharedLibrary: SharedCharacterLibrary;
+  private sharedLocationLibrary: SharedLocationLibrary;
   private browserManager: BrowserManager;
   private flowUrl: string;
   private headless: boolean;
@@ -94,6 +105,7 @@ export class MasterReferenceGenerator {
     this.projectId = options.projectId;
     this.projectStore = new ProjectStore(options.projectsDir);
     this.sharedLibrary = new SharedCharacterLibrary(options.sharedCharactersDir);
+    this.sharedLocationLibrary = new SharedLocationLibrary(options.sharedLocationsDir);
     this.browserManager = new BrowserManager(options.profileDir, options.browserEngine);
     this.flowUrl = options.flowUrl || DEFAULT_FLOW_URL;
     this.headless = options.headless ?? false;
@@ -160,6 +172,56 @@ export class MasterReferenceGenerator {
     return results;
   }
 
+  /**
+   * Location-side counterpart to syncSharedCharacters() — see its doc
+   * comment for the full rationale, identical mechanism (SharedLocationLibrary
+   * instead of SharedCharacterLibrary, `locations/` instead of `characters/`).
+   */
+  public syncSharedLocations(): SharedLocationSyncResult[] {
+    const story = this.projectStore.getStory(this.projectId);
+    const projDir = this.projectStore.getProjectDir(this.projectId);
+    this.projectStore.scaffoldProject(this.projectId);
+    const stateManager = new ProjectStateManager(projDir);
+    const state = stateManager.initOrLoad(this.projectId);
+
+    const results: SharedLocationSyncResult[] = [];
+    for (const loc of story.locations) {
+      if (!this.sharedLocationLibrary.has(loc.id)) continue;
+
+      const sharedRefPath = this.sharedLocationLibrary.referenceImagePath(loc.id);
+      const outputPath = this.projectStore.locationImagePath(this.projectId, loc.id);
+      const sharedHash = FlowImageGenerator.getHash(sharedRefPath);
+      const existing = state.locations[loc.id];
+      const localValid = MediaValidator.validateImage(outputPath).valid;
+
+      if (existing?.status === 'GENERATED' && existing.referenceHash === sharedHash && localValid) {
+        results.push({ id: loc.id, name: loc.name, status: 'UP_TO_DATE' });
+        continue;
+      }
+
+      try {
+        fs.copyFileSync(sharedRefPath, outputPath);
+        const postCheck = MediaValidator.validateImage(outputPath);
+        if (!postCheck.valid) throw new Error(`Copied shared reference failed validation: ${postCheck.error}`);
+        stateManager.updateLocation(loc.id, {
+          status: 'GENERATED',
+          definitionHash: computeLocationHash(loc),
+          referenceImagePath: path.relative(projDir, outputPath),
+          referenceHash: sharedHash,
+          generatedAt: new Date().toISOString(),
+          error: undefined,
+        });
+        results.push({ id: loc.id, name: loc.name, status: 'SYNCED' });
+        console.log(chalk.cyan(`🏠 Synced shared location "${loc.name}" (${loc.id}) from shared-locations/ — no Flow generation needed.`));
+      } catch (err: any) {
+        stateManager.updateLocation(loc.id, { status: 'FAILED', error: err.message });
+        results.push({ id: loc.id, name: loc.name, status: 'FAILED', error: err.message });
+        console.error(chalk.red(`❌ Failed to sync shared location "${loc.name}" (${loc.id}): ${err.message}`));
+      }
+    }
+    return results;
+  }
+
   private buildTargets(
     story: Story,
     charHashById: Map<string, EntityDiff>,
@@ -187,6 +249,11 @@ export class MasterReferenceGenerator {
     }
     for (const loc of story.locations) {
       if (onlyIds && !onlyIds.has(loc.id)) continue;
+      // Shared/recurring locations (see SharedLocationLibrary) are never a
+      // Flow-generation target from within a downstream project — they're
+      // fully handled by syncSharedLocations() above, unconditionally,
+      // regardless of --force.
+      if (this.sharedLocationLibrary.has(loc.id)) continue;
       targets.push({
         type: 'location',
         id: loc.id,
@@ -307,24 +374,40 @@ export class MasterReferenceGenerator {
     const stateManager = new ProjectStateManager(projDir);
     let state = stateManager.initOrLoad(this.projectId);
 
-    // Shared/recurring characters (see SharedCharacterLibrary) first — pure
-    // local file copy, no browser, no credits, and never gated by --only
-    // (a character not requested by --only was never a target for this run
-    // in the first place, same as any other character/location).
-    const sharedSync = this.syncSharedCharacters();
-    if (sharedSync.length > 0) state = stateManager.load();
-    const sharedItems: ReferenceItemResult[] = sharedSync.map((r) => {
-      const outputPath = this.projectStore.characterImagePath(this.projectId, r.id);
-      return {
-        id: r.id,
-        name: r.name,
-        type: 'character' as const,
-        path: outputPath,
-        status: r.status === 'FAILED' ? ('FAILED' as const) : r.status === 'SYNCED' ? ('GENERATED' as const) : ('SKIPPED' as const),
-        sizeBytes: fs.existsSync(outputPath) ? fs.statSync(outputPath).size : 0,
-        error: r.error,
-      };
-    });
+    // Shared/recurring characters AND locations (see SharedCharacterLibrary /
+    // SharedLocationLibrary) first — pure local file copy, no browser, no
+    // credits, and never gated by --only (an entity not requested by --only
+    // was never a target for this run in the first place, same as any other
+    // character/location).
+    const sharedCharSync = this.syncSharedCharacters();
+    const sharedLocSync = this.syncSharedLocations();
+    if (sharedCharSync.length > 0 || sharedLocSync.length > 0) state = stateManager.load();
+    const sharedItems: ReferenceItemResult[] = [
+      ...sharedCharSync.map((r) => {
+        const outputPath = this.projectStore.characterImagePath(this.projectId, r.id);
+        return {
+          id: r.id,
+          name: r.name,
+          type: 'character' as const,
+          path: outputPath,
+          status: r.status === 'FAILED' ? ('FAILED' as const) : r.status === 'SYNCED' ? ('GENERATED' as const) : ('SKIPPED' as const),
+          sizeBytes: fs.existsSync(outputPath) ? fs.statSync(outputPath).size : 0,
+          error: r.error,
+        };
+      }),
+      ...sharedLocSync.map((r) => {
+        const outputPath = this.projectStore.locationImagePath(this.projectId, r.id);
+        return {
+          id: r.id,
+          name: r.name,
+          type: 'location' as const,
+          path: outputPath,
+          status: r.status === 'FAILED' ? ('FAILED' as const) : r.status === 'SYNCED' ? ('GENERATED' as const) : ('SKIPPED' as const),
+          sizeBytes: fs.existsSync(outputPath) ? fs.statSync(outputPath).size : 0,
+          error: r.error,
+        };
+      }),
+    ];
     const sharedSyncFailed = sharedItems.some((i) => i.status === 'FAILED');
 
     const { pending, skipped } = this.planReferences(options.only, options.force);

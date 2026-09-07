@@ -55,15 +55,24 @@ export async function runCommand(options: RunOptions): Promise<void> {
   });
   const composer = new FilmComposer({ projectId: options.project });
 
-  // Shared/recurring characters (see SharedCharacterLibrary) first — pure
-  // local file copy, no browser, no credits. Must happen before the
-  // browser-need decision below, or a project whose only pending reference
-  // work is shared characters would open Flow for nothing.
-  const sharedSync = refGenerator.syncSharedCharacters();
-  for (const r of sharedSync) {
+  // Shared/recurring characters AND locations (see SharedCharacterLibrary /
+  // SharedLocationLibrary) first — pure local file copy, no browser, no
+  // credits. Must happen before the browser-need decision below, or a
+  // project whose only pending reference work is shared entities would open
+  // Flow for nothing.
+  const sharedCharSync = refGenerator.syncSharedCharacters();
+  for (const r of sharedCharSync) {
     if (r.status === 'SYNCED') console.log(chalk.cyan(`👨‍👩‍👧‍👦 Shared character "${r.name}" synced from shared-characters/.`));
     if (r.status === 'FAILED') {
       console.error(chalk.bold.red(`❌ Failed to sync shared character "${r.name}": ${r.error}`));
+      process.exit(1);
+    }
+  }
+  const sharedLocSync = refGenerator.syncSharedLocations();
+  for (const r of sharedLocSync) {
+    if (r.status === 'SYNCED') console.log(chalk.cyan(`🏠 Shared location "${r.name}" synced from shared-locations/.`));
+    if (r.status === 'FAILED') {
+      console.error(chalk.bold.red(`❌ Failed to sync shared location "${r.name}": ${r.error}`));
       process.exit(1);
     }
   }
