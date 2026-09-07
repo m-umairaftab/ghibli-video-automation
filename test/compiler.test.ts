@@ -4,7 +4,7 @@ import { CharacterRegistry } from '../src/story/characters.js';
 import { LocationRegistry } from '../src/story/locations.js';
 import { PROJECT_STATE_SCHEMA_VERSION, ProjectState } from '../src/pipeline/project-state.js';
 import { computeCharacterHash, computeLocationHash, computeSceneHash } from '../src/pipeline/dependency.js';
-import { buildSampleStory, buildSampleScenes } from './fixtures/sample-story.js';
+import { buildSampleStory, buildSampleScenes, buildGrandmother, buildCottageInterior } from './fixtures/sample-story.js';
 
 function emptyState(): ProjectState {
   return {
@@ -532,5 +532,63 @@ describe('StoryCompiler.compile — state transition plan', () => {
 
     const resultNoPreset = StoryCompiler.compile({ ...story, scenes }, emptyState());
     expect(resultNoPreset.compiledScenes.find((s) => s.sceneNumber === 3)!.requiredVoiceReferences).toEqual([]); // dialogue present but no flowVoiceName set
+  });
+});
+
+describe('StoryCompiler.lintSharedEntityDrift', () => {
+  it('is silent when the id has no matching shared entity at all', () => {
+    const story = buildSampleStory();
+    expect(StoryCompiler.lintSharedEntityDrift(story, new Map(), new Map())).toEqual([]);
+  });
+
+  it('is silent when the story copy is an exact match', () => {
+    const story = buildSampleStory();
+    const sharedCharacters = new Map([[story.characters[0].id, story.characters[0]]]);
+    const sharedLocations = new Map([[story.locations[0].id, story.locations[0]]]);
+    expect(StoryCompiler.lintSharedEntityDrift(story, sharedCharacters, sharedLocations)).toEqual([]);
+  });
+
+  it('flags a top-level field that drifted from the shared character definition', () => {
+    const story = buildSampleStory();
+    const canonical = buildGrandmother();
+    const drifted = { ...canonical, role: 'A completely different role' };
+    const story2 = { ...story, characters: [drifted, story.characters[1]] };
+    const warnings = StoryCompiler.lintSharedEntityDrift(story2, new Map([[canonical.id, canonical]]), new Map());
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('char_grandmother');
+    expect(warnings[0]).toContain('role');
+    expect(warnings[0]).toContain('shared-characters/char_grandmother/character.json');
+  });
+
+  it('flags a nested appearance.* field that drifted, using the dotted path', () => {
+    const story = buildSampleStory();
+    const canonical = buildGrandmother();
+    const drifted = { ...canonical, appearance: { ...canonical.appearance, hair: 'a completely different hairstyle' } };
+    const story2 = { ...story, characters: [drifted, story.characters[1]] };
+    const warnings = StoryCompiler.lintSharedEntityDrift(story2, new Map([[canonical.id, canonical]]), new Map());
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('appearance.hair');
+  });
+
+  it('flags a drifted shared location the same way', () => {
+    const story = buildSampleStory();
+    const canonical = buildCottageInterior();
+    const drifted = { ...canonical, lighting: 'a completely different lighting description' };
+    const story2 = { ...story, locations: [drifted, story.locations[1]] };
+    const warnings = StoryCompiler.lintSharedEntityDrift(story2, new Map(), new Map([[canonical.id, canonical]]));
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('loc_cottage_interior');
+    expect(warnings[0]).toContain('lighting');
+    expect(warnings[0]).toContain('shared-locations/loc_cottage_interior/location.json');
+  });
+
+  it('is not fooled by array field order/content changes (e.g. accessories, personality)', () => {
+    const story = buildSampleStory();
+    const canonical = buildGrandmother();
+    const drifted = { ...canonical, personality: ['calm'] }; // canonical has ['calm', 'hospitable']
+    const story2 = { ...story, characters: [drifted, story.characters[1]] };
+    const warnings = StoryCompiler.lintSharedEntityDrift(story2, new Map([[canonical.id, canonical]]), new Map());
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('personality');
   });
 });

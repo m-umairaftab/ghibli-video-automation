@@ -1,5 +1,5 @@
 import { CHARACTER_STYLE_PROMPT_PREFIX } from '../core/config.js';
-import { Character, Scene, Story } from '../core/types.js';
+import { Character, Location, Scene, Story } from '../core/types.js';
 import { CharacterRegistry } from './characters.js';
 import { LocationRegistry } from './locations.js';
 import { computeCharacterHash, computeLocationHash, computeSceneHash, diffStory, findScenesAffectedByReferences } from '../pipeline/dependency.js';
@@ -115,6 +115,29 @@ function wordMatches(haystack: string, words: string[]): string[] {
 function isLikelyAnimalCharacter(character: Character): boolean {
   const haystack = `${character.role} ${character.appearance.gender} ${character.canonicalDescription} ${character.visualSignature}`;
   return wordMatches(haystack, ANIMAL_SPECIES_WORDS).length > 0;
+}
+
+/**
+ * Dotted-path field names that differ between `local` and `canonical`. Every
+ * Character/Location field is a string, a string[], or (for Character) one
+ * level of nested strings under `appearance` — so a plain recursive walk
+ * covers the whole schema without hardcoding field names; a new schema
+ * field needs no update here.
+ */
+function diffFields(local: Record<string, unknown>, canonical: Record<string, unknown>, prefix = ''): string[] {
+  const diffs: string[] = [];
+  const keys = new Set([...Object.keys(local), ...Object.keys(canonical)]);
+  for (const key of keys) {
+    const fieldPath = prefix ? `${prefix}.${key}` : key;
+    const a = local[key];
+    const b = canonical[key];
+    if (a && b && typeof a === 'object' && typeof b === 'object' && !Array.isArray(a) && !Array.isArray(b)) {
+      diffs.push(...diffFields(a as Record<string, unknown>, b as Record<string, unknown>, fieldPath));
+    } else if (JSON.stringify(a) !== JSON.stringify(b)) {
+      diffs.push(fieldPath);
+    }
+  }
+  return diffs;
 }
 
 export interface StateTransitionPlan {
@@ -370,6 +393,59 @@ export class StoryCompiler {
     }
 
     return { errors, warnings };
+  }
+
+  /**
+   * Warns when a story's own copy of a shared character/location (see
+   * CLAUDE.md "Shared character & location library") has drifted from the
+   * canonical shared-library definition it should have been copied verbatim
+   * from. `id` match is the only signal `MasterReferenceGenerator.syncSharedCharacters`/
+   * `syncSharedLocations` use to recognize a shared entity — the generated
+   * IMAGE always stays the canonical one either way (a story's text fields
+   * are never re-uploaded to Flow for a shared entity), so drift here never
+   * affects generation. It catches the copy-paste mistake (or an
+   * undocumented intentional edit) so the author's — and any future
+   * session's — mental model of the character stays accurate. Warning, not
+   * error: an intentional divergence is a real, if discouraged, choice
+   * (see "Revising an already-shared character's or location's look" in
+   * CLAUDE.md for the supported way to do it instead).
+   *
+   * Takes already-resolved definitions rather than the
+   * SharedCharacterLibrary/SharedLocationLibrary classes themselves, so this
+   * stays filesystem-free and unit-testable like every other lint function
+   * in this file — the CLI layer (`resolveSharedEntityDrift` in
+   * src/cli/shared.ts) is what actually reads shared-characters/
+   * shared-locations/ from disk before calling this.
+   */
+  public static lintSharedEntityDrift(
+    story: Story,
+    sharedCharacters: Map<string, Character>,
+    sharedLocations: Map<string, Location>
+  ): string[] {
+    const warnings: string[] = [];
+    for (const char of story.characters) {
+      const canonical = sharedCharacters.get(char.id);
+      if (!canonical) continue;
+      const diffs = diffFields(char as unknown as Record<string, unknown>, canonical as unknown as Record<string, unknown>);
+      if (diffs.length > 0) {
+        warnings.push(
+          `Character "${char.id}" is a shared character but this story's copy has drifted from shared-characters/${char.id}/character.json in: ${diffs.join(', ')}. ` +
+            `Copy the shared definition verbatim, or if this is a deliberate new look, promote it via \`share-character --force\` instead (see CLAUDE.md "Revising an already-shared character's or location's look").`
+        );
+      }
+    }
+    for (const loc of story.locations) {
+      const canonical = sharedLocations.get(loc.id);
+      if (!canonical) continue;
+      const diffs = diffFields(loc as unknown as Record<string, unknown>, canonical as unknown as Record<string, unknown>);
+      if (diffs.length > 0) {
+        warnings.push(
+          `Location "${loc.id}" is a shared location but this story's copy has drifted from shared-locations/${loc.id}/location.json in: ${diffs.join(', ')}. ` +
+            `Copy the shared definition verbatim, or if this is a deliberate new look, promote it via \`share-location --force\` instead (see CLAUDE.md "Revising an already-shared character's or location's look").`
+        );
+      }
+    }
+    return warnings;
   }
 
   // ---------------------------------------------------------------------

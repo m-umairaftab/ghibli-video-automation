@@ -1054,6 +1054,25 @@ shared entity, bypassing sync just for this run" flag would be the clean
 fix) — this manual procedure was faster to reach for at the time. Worth
 building if this recurs often.
 
+### Catching an accidental copy-paste drift (`StoryCompiler.lintSharedEntityDrift`)
+
+The "copy verbatim" instruction above is easy to get subtly wrong by hand —
+a word changed while pasting, an old version copied before a revision. A
+field-by-field drift check (`StoryCompiler.lintSharedEntityDrift` in
+`src/story/compiler.ts`) runs automatically on `validate` and on every
+`compileOrExit`-based command (`compile`, `run`, `character`, `location` —
+see `resolveSharedEntityDrift` in `src/cli/shared.ts`): for every character/
+location id in the story that also exists in `shared-characters/`/
+`shared-locations/`, it diffs the story's copy against the canonical
+`character.json`/`location.json` field by field (a plain recursive walk —
+covers `appearance.*` and every other nested field with no hardcoded field
+list) and warns (never blocks — an intentional divergence is a real, if
+discouraged, choice) naming exactly which dotted field(s) drifted. Kept
+filesystem-free and unit-tested with no mocks (`test/compiler.test.ts`
+"StoryCompiler.lintSharedEntityDrift"), consistent with every other lint in
+that file — `resolveSharedEntityDrift` is the thin CLI-layer function that
+actually reads the shared-library JSON before calling it.
+
 ### Daily short/punchline videos
 
 No new project "type" or schema is needed for these — a short is just a
@@ -1282,6 +1301,24 @@ non-zero). `pnpm ghibli compose` runs the same phase standalone.
   compose feature that needs them without checking `ffmpeg -filters` first.
   `ffmpegAvailable()` / `ttsAvailable()` are memoised per process — the `say`
   probe alone is ~1-2 s, so never un-memoise them.
+  - **`brew install ffmpeg-full` (the obvious fix, user-approved 2026-09-07)
+    is a dead end on this machine — confirmed failing, don't retry it.**
+    Homebrew dropped macOS Intel x86_64 support as of ~September 2026; this
+    machine is Intel, so `ffmpeg-full`'s dependency chain (`gmp` specifically)
+    has no bottle and falls back to a from-source build that fails at
+    `autoreconf` (`autoreconf: error: cannot chdir to : No such file or
+    directory`), and brew then prints its own "we do not support this
+    platform any longer, try MacPorts" message. The existing plain `ffmpeg`
+    (`/usr/local/bin/ffmpeg`, currently 8.1) was untouched by the failed
+    attempt — nothing to clean up. Subtitles/captions remain unbuilt.
+    Real remaining options, none attempted (each is its own explicit-consent
+    decision, not a retry of this one): (a) MacPorts instead of Homebrew —
+    a second, parallel package manager, real footprint; (b) a manual
+    from-source ffmpeg build with `--enable-libass` outside brew; (c) drop
+    burnt-in subtitles and render captions as a separate `.srt`/`.vtt`
+    sidecar file instead (no ffmpeg filter needed, just a text-timing
+    export) if the actual need is "captions exist," not "burnt into the
+    video." Ask the user which they'd prefer rather than picking one.
 - **Idempotent**: `pipeline-state.json` `final.compositionHash` covers the
   ordered scene video hashes + durations, the resolved compose config, the
   dialogue lines (text hash + placement), every scene's sfx cues (file hash +

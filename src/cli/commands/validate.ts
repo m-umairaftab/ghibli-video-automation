@@ -1,6 +1,7 @@
 import chalk from 'chalk';
 import { ProjectStore } from '../../storage/project-store.js';
 import { StoryCompiler } from '../../story/compiler.js';
+import { resolveSharedEntityDrift } from '../shared.js';
 import { Story } from '../../core/types.js';
 
 export async function validateCommand(projectId: string): Promise<void> {
@@ -18,7 +19,8 @@ export async function validateCommand(projectId: string): Promise<void> {
   console.log(chalk.bold.cyan(`\n🔍 Validating "${projectId}"`));
   console.log(chalk.gray(`Characters: ${story.characters.length}  Locations: ${story.locations.length}  Scenes: ${story.scenes.length}\n`));
 
-  const { errors, warnings } = StoryCompiler.lint(story);
+  const { errors, warnings: lintWarnings } = StoryCompiler.lint(story);
+  const warnings = [...lintWarnings, ...resolveSharedEntityDrift(story)];
 
   if (warnings.length > 0) {
     console.log(chalk.yellow(`⚠️  ${warnings.length} warning(s):`));

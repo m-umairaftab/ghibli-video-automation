@@ -4,7 +4,9 @@ import { ProjectStateManager } from '../pipeline/project-state.js';
 import { StoryCompiler, CompileResult } from '../story/compiler.js';
 import { applyCompileResult } from '../pipeline/apply-compile.js';
 import { MasterReferenceGenerator } from '../pipeline/master-reference-generator.js';
-import { Story } from '../core/types.js';
+import { SharedCharacterLibrary } from '../storage/shared-character-library.js';
+import { SharedLocationLibrary } from '../storage/shared-location-library.js';
+import { Character, Location, Story } from '../core/types.js';
 import { BrowserEngine } from '../browser/context.js';
 
 /**
@@ -21,6 +23,29 @@ export function resolveBrowserEngine(value: string | undefined): BrowserEngine {
 }
 
 /**
+ * Reads shared-characters/shared-locations from disk and returns the
+ * subset relevant to this story (only ids the story actually uses), for
+ * `StoryCompiler.lintSharedEntityDrift` — kept out of compiler.ts so that
+ * file stays filesystem-free and unit-testable without mocks, per this
+ * project's testing conventions (see CLAUDE.md "Testing conventions").
+ */
+export function resolveSharedEntityDrift(story: Story): string[] {
+  const sharedCharacters = new SharedCharacterLibrary();
+  const sharedLocations = new SharedLocationLibrary();
+
+  const charDefs = new Map<string, Character>();
+  for (const c of story.characters) {
+    if (sharedCharacters.has(c.id)) charDefs.set(c.id, sharedCharacters.getDefinition(c.id));
+  }
+  const locDefs = new Map<string, Location>();
+  for (const l of story.locations) {
+    if (sharedLocations.has(l.id)) locDefs.set(l.id, sharedLocations.getDefinition(l.id));
+  }
+
+  return StoryCompiler.lintSharedEntityDrift(story, charDefs, locDefs);
+}
+
+/**
  * Shared "compile story.json, print+exit(1) on lint errors, else apply the
  * result" sequence used by every CLI command that needs an up-to-date
  * compiled state before doing anything else (`compile`, `run`, `character`,
@@ -32,6 +57,7 @@ export function resolveBrowserEngine(value: string | undefined): BrowserEngine {
 export function compileOrExit(store: ProjectStore, stateManager: ProjectStateManager, story: Story, projectId: string): CompileResult {
   const state = stateManager.initOrLoad(projectId);
   const result = StoryCompiler.compile(story, state);
+  result.lint.warnings.push(...resolveSharedEntityDrift(story));
 
   if (result.lint.errors.length > 0) {
     console.error(chalk.bold.red(`\n❌ story.json has lint errors — run \`pnpm ghibli validate ${projectId}\` for details:`));
