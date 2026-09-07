@@ -926,14 +926,62 @@ reworded twice to actually cover her hair). Each revision re-promoted with
 revise an already-shared character" below for the general procedure this
 established.
 
-| id | name | role |
-|---|---|---|
-| `char_husband` | Danish | Father and husband, 32 |
-| `char_wife` | Sara | Mother and wife, 27 |
-| `char_son` | Ali | Son, 3 (`allowMinorCharacter: true`) |
-| `char_daughter` | Zoya | Daughter, 3 (`allowMinorCharacter: true`) |
-| `char_dada` | Aslam | Paternal grandfather, 62 |
-| `char_dadi` | Rehana | Paternal grandmother, 58 |
+| id | name | role | `flowVoiceName` |
+|---|---|---|---|
+| `char_husband` | Danish | Father and husband, 32 | `Achird` |
+| `char_wife` | Sara | Mother and wife, 27 | `Autonoe` |
+| `char_son` | Ali | Son, 3 (`allowMinorCharacter: true`) | `Fenrir` |
+| `char_daughter` | Zoya | Daughter, 3 (`allowMinorCharacter: true`) | `Leda` |
+| `char_dada` | Aslam | Paternal grandfather, 62 | `Algenib` |
+| `char_dadi` | Rehana | Paternal grandmother, 58 | `Gacrux` |
+
+### Voice consistency across projects (`flowVoiceName`)
+
+A recurring character's **voice** stays consistent across every project the
+same way their appearance does, but through a different, simpler mechanism —
+no shared-library file-copy is needed for this part. `Character.flowVoiceName`
+names one of Flow's own built-in preset voices (browsed live via the "+"
+asset picker's Voices tab — confirmed 2026-09-07, a **fixed, global catalog
+of 30 named presets**, e.g. `Achernar`, `Kore`, `Zephyr`, each labeled with a
+short gender/tone/pitch descriptor like "Female, mature, mid pitch" — not
+tied to any one project's workspace, unlike canvas-generated images). Setting
+it gets that exact preset **attached as a real audio reference**
+(`FlowImageGenerator.attachVoiceReferences`) whenever the character speaks —
+the audio equivalent of a master reference image, not just a text hint. Since
+it's a global catalog, the same `flowVoiceName` string in any project's
+`story.json` resolves to the identical voice — so as long as it's copied
+verbatim along with the rest of the shared character's fields (see "How a
+story uses a shared character or location" below), voice consistency comes
+for free with no extra plumbing, and `lintSharedEntityDrift` (see "Catching
+an accidental copy-paste drift" below) already catches a copy that dropped
+or changed it.
+
+Contrast with `Character.voiceDescription` (a plain-English hint, e.g. "warm,
+calm adult male voice..." — always included as supplementary prompt text):
+with no `flowVoiceName` pinned, Flow re-interprets that text from scratch on
+every single generation, with no locked audio reference at all — real
+variation is possible scene-to-scene within one project, and likely more of
+it across separate projects/Flow sessions with zero shared context. Assigning
+`flowVoiceName` is what actually closes that gap; `voiceDescription` alone
+does not.
+
+The family cast's `flowVoiceName`s above were assigned 2026-09-07 by live,
+read-only DOM inspection of the Voices tab (zero credits — attaching to the
+prompt box costs nothing, only submitting it does) and picked by matching
+each preset's text label against the character's existing `voiceDescription`.
+**Caveat, discussed with the user**: this was a text-label match only — Claude
+cannot play/hear audio, so none of these were actually listened to before
+picking. The two child picks (`Fenrir` for Ali, `Leda` for Zoya) are a real
+compromise: of the 30 presets, these are the *only two* with any
+youth-related descriptor ("younger pitch" / "youthful") at all — this is a
+generic adult-assistant TTS catalog with no dedicated child-voice category,
+so even these two may not sound convincingly like a 3-year-old. If either
+ever sounds wrong in a real generation, preview alternatives directly in
+Flow's Voices panel (each preset has a "Preview / Sample dialogue" button)
+rather than re-guessing from labels alone, and swap the value in both
+`shared-characters/<id>/character.json` and every project's copy (re-running
+`share-character --force` from wherever the change is made, per "Revising an
+already-shared character's or location's look" below).
 
 Every field in each `shared-characters/<id>/character.json` — including
 `appearance.*` and `canonicalDescription` — is in **English**, a deliberate
