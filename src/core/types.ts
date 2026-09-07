@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { VIDEO_MODEL_IDS, DEFAULT_VIDEO_MODEL } from './config.js';
+import { VIDEO_MODEL_IDS, DEFAULT_VIDEO_MODEL, ASPECT_RATIO_IDS, DEFAULT_ASPECT_RATIO } from './config.js';
 
 export const CharacterAppearanceSchema = z.object({
   age: z.string(),
@@ -263,6 +263,21 @@ export const StoryConfigSchema = z.object({
     .default(DEFAULT_VIDEO_MODEL)
     .refine((m) => VIDEO_MODEL_IDS.includes(m), {
       message: `videoModel must be one of: ${VIDEO_MODEL_IDS.join(', ')}`,
+    }),
+  /**
+   * Output frame shape for every generated image/video in this project.
+   * `9:16` (vertical, default) targets YouTube Shorts/Reels; `16:9`
+   * (horizontal) is the opt-in traditional widescreen cut. Per-project, like
+   * `videoModel` — set once at the top of story.json and reused on every
+   * `references`/`scenes`/`run`. Selecting this ratio inside Flow's own UI
+   * was confirmed live 2026-09-07 (see CLAUDE.md "Aspect ratio
+   * (vertical/horizontal output)").
+   */
+  aspectRatio: z
+    .string()
+    .default(DEFAULT_ASPECT_RATIO)
+    .refine((r) => ASPECT_RATIO_IDS.includes(r), {
+      message: `aspectRatio must be one of: ${ASPECT_RATIO_IDS.join(', ')}`,
     }),
   /**
    * Final-video assembly settings. Optional: a story.json with no `compose`

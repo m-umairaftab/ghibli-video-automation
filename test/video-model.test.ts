@@ -58,7 +58,7 @@ describe('story.config.videoModel — persistence & validation', () => {
   });
 
   it('survives a story.json round-trip', () => {
-    const story = buildSampleStory({ config: { fps: 30, videoModel: 'veo-3.1-quality' } });
+    const story = buildSampleStory({ config: { fps: 30, videoModel: 'veo-3.1-quality' } as any });
     const roundTripped = StorySchema.parse(JSON.parse(JSON.stringify(story)));
     expect(roundTripped.config.videoModel).toBe('veo-3.1-quality');
     expect(roundTripped.config.fps).toBe(30);

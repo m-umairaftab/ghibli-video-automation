@@ -31,11 +31,31 @@ export interface LintResult {
 /** Below this age, a human character is treated as minor-coded and blocked. */
 export const MINOR_AGE_THRESHOLD = 18;
 
-/** Whole-word matches (case-insensitive) that code a character as a minor regardless of a numeric age. */
-export const MINOR_CODED_WORDS = ['child', 'children', 'kid', 'kids', 'toddler', 'infant', 'baby', 'minor', 'teen', 'teens', 'teenage', 'teenager'];
+/**
+ * Whole-word matches (case-insensitive) that code a character as a minor
+ * regardless of a numeric age. Story-content fields (canonicalDescription,
+ * role, personality, appearance) are now authored in Roman Urdu/Hindi (see
+ * CLAUDE.md "Story content language — Roman Urdu/Hindi"), so this includes
+ * Roman Urdu/Hindi equivalents alongside the English ones — English loanwords
+ * like "baby"/"kid" stay too since they're commonly code-switched into Roman
+ * Urdu/Hindi sentences as-is. Best-effort, not exhaustive (same caveat as the
+ * English list) — expand as real Urdu/Hindi content surfaces a gap.
+ */
+export const MINOR_CODED_WORDS = [
+  'child', 'children', 'kid', 'kids', 'toddler', 'infant', 'baby', 'minor', 'teen', 'teens', 'teenage', 'teenager',
+  'bachcha', 'bachche', 'bachchi', 'bachchon', 'naabaligh', 'nabaligh', 'kishor', 'kishori', 'nawzaida', 'shirkhwar',
+];
 
-/** Whole-word matches used to skip the human-age check for non-human characters (age numbers/words for animals are not a policy signal). */
-export const ANIMAL_SPECIES_WORDS = ['cat', 'kitten', 'dog', 'puppy', 'fox', 'rabbit', 'bird', 'crow', 'owl', 'horse', 'bear', 'wolf', 'deer', 'mouse', 'raccoon', 'tanuki'];
+/**
+ * Whole-word matches used to skip the human-age check for non-human
+ * characters (age numbers/words for animals are not a policy signal).
+ * Includes Roman Urdu/Hindi equivalents for the same reason as
+ * MINOR_CODED_WORDS above.
+ */
+export const ANIMAL_SPECIES_WORDS = [
+  'cat', 'kitten', 'dog', 'puppy', 'fox', 'rabbit', 'bird', 'crow', 'owl', 'horse', 'bear', 'wolf', 'deer', 'mouse', 'raccoon', 'tanuki',
+  'billi', 'kutta', 'kutti', 'lomdi', 'khargosh', 'chidiya', 'kauwa', 'ullu', 'ghoda', 'bhaloo', 'bhediya', 'hiran', 'chuha',
+];
 
 /**
  * Phrases associated (in this project's own history) with content-policy
@@ -58,10 +78,31 @@ export const TOUCH_CONTACT_PATTERNS = [
   'cradle', 'cradles', 'cradled', 'cradling',
   'rests a hand', 'rested a hand', 'resting a hand',
   'touch', 'touches', 'touched', 'touching',
+  // Roman Urdu/Hindi equivalents — best-effort roots/phrases, NOT conjugation-complete
+  // (Urdu/Hindi verbs inflect far more than English so this list is a weaker net than
+  // the English one above by construction; expand it as real content surfaces a gap
+  // rather than trusting it as exhaustive — same spirit as the doorway/threshold
+  // case study in CLAUDE.md's "Flow content-policy triggers").
+  'kandha', 'kandhe',
+  'gale laga', 'gale lagaya', 'gale lagati', 'gale lagate', 'gale se laga',
+  'baahon mein',
+  'godi mein',
+  'chhoona', 'chhua', 'chhoo liya', 'chhoo leti', 'chhoo leta',
+  'haath pakda', 'haath pakadti', 'haath pakadte',
+  'haath rakha', 'haath rakhti', 'haath rakhte',
 ];
 
-/** High-confidence, near-zero-legitimate-use terms for a Ghibli-style family production. Any match is a hard block. */
-export const UNSAFE_CONTENT_WORDS = ['nude', 'naked', 'nudity', 'sexual', 'gore', 'rape', 'suicide'];
+/**
+ * High-confidence, near-zero-legitimate-use terms for a family production.
+ * Any match is a hard block. Includes Roman Urdu/Hindi equivalents — see the
+ * MINOR_CODED_WORDS comment above for why. Flagged for native-speaker review
+ * as real Urdu/Hindi content gets authored (this list was drafted, not
+ * confirmed against real generations the way the English terms were).
+ */
+export const UNSAFE_CONTENT_WORDS = [
+  'nude', 'naked', 'nudity', 'sexual', 'gore', 'rape', 'suicide',
+  'nanga', 'nangi', 'nange', 'barahna', 'jinsi', 'khudkushi', 'balatkar',
+];
 
 /** Words that ask for on-screen text/branding, which conflicts with the standing "no text/logos" negative constraint. */
 export const TEXT_SIGNAGE_WORDS = ['signage', 'watermark', 'logo', 'poster'];

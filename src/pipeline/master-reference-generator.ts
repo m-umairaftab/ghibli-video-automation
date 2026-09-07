@@ -282,6 +282,7 @@ export class MasterReferenceGenerator {
             debug: this.debug,
             flowWorkspaceUrl: state.flowWorkspaceUrl,
             agentVideoModel: story.config.videoModel,
+            aspectRatio: story.config.aspectRatio,
           });
 
           if (result.flowWorkspaceUrl && result.flowWorkspaceUrl !== state.flowWorkspaceUrl) {

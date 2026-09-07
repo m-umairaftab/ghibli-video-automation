@@ -298,6 +298,7 @@ export class ScenePipelineRunner {
               debug: this.debug,
               flowWorkspaceUrl: state.flowWorkspaceUrl,
               agentVideoModel: story.config.videoModel,
+              aspectRatio: story.config.aspectRatio,
             });
 
             if (result.flowWorkspaceUrl && result.flowWorkspaceUrl !== state.flowWorkspaceUrl) {
@@ -373,6 +374,7 @@ export class ScenePipelineRunner {
                 debug: this.debug,
                 flowWorkspaceUrl: state.flowWorkspaceUrl,
                 model: story.config.videoModel,
+                aspectRatio: story.config.aspectRatio,
                 voiceReferences: compiled.requiredVoiceReferences,
                 onGenerationRequested: (baselineTileLabels) =>
                   stateManager.updateScene(n, { pendingVideoBaseline: baselineTileLabels, videoRequestedAt: new Date().toISOString() }),

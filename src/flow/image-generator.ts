@@ -5,7 +5,7 @@ import { Page, Locator, Frame } from 'playwright';
 import chalk from 'chalk';
 import { FLOW_SELECTORS } from '../browser/selectors.js';
 import { HumanInteraction } from '../browser/human-interaction.js';
-import { videoModelLabel } from '../core/config.js';
+import { videoModelLabel, aspectRatioLabel } from '../core/config.js';
 import { FlowClient } from './client.js';
 import { FlowGenerationTimeoutError } from './errors.js';
 
@@ -18,6 +18,8 @@ export interface GenerationOptions {
   flowWorkspaceUrl?: string;
   /** Video model id to set in Flow's agent settings (settings visit is shared with video gen). */
   agentVideoModel?: string;
+  /** Aspect ratio id (see ASPECT_RATIO_LABELS) to set in Flow's agent settings — confirmed live 2026-09-07, see CLAUDE.md. */
+  aspectRatio?: string;
 }
 
 export class FlowImageGenerator {
@@ -227,24 +229,36 @@ export class FlowImageGenerator {
   private static agentConfigured = new Set<string>();
 
   /**
-   * ONCE per (process, video model): open Flow's agent settings and
+   * ONCE per (process, video model, aspect ratio): open Flow's agent settings and
    *  1. set "Confirm before generating" → Never so generations proceed without a
    *     manual click. This is an explicit, supported automation assumption — it
    *     spends the PRO plan's included allowance and is NOT a credit purchase.
    *     `verifyNoBillingModals()` remains the hard guard against a real paywall.
    *  2. select the requested video model.
+   *  3. select the requested aspect ratio (confirmed live 2026-09-07 — see
+   *     CLAUDE.md "Aspect ratio (vertical/horizontal output)"; still
+   *     best-effort/never throws if the control isn't found on a future
+   *     Flow UI change).
    * Then reload the page: the settings sub-panel has no reliable close control
    * and left open it hides the composer. `handleAssistantApproval` covers a
    * stray confirm that still slips through.
    */
-  public static async configureAgent(page: Page, opts: { videoModel?: string } = {}): Promise<void> {
+  public static async configureAgent(page: Page, opts: { videoModel?: string; aspectRatio?: string } = {}): Promise<void> {
     const wantLabel = opts.videoModel ? videoModelLabel(opts.videoModel) : null;
-    const key = `never|${wantLabel ?? ''}`;
+    const wantRatioLabel = opts.aspectRatio ? aspectRatioLabel(opts.aspectRatio) : null;
+    const key = `never|${wantLabel ?? ''}|${wantRatioLabel ?? ''}`;
     if (this.agentConfigured.has(key)) return;
 
     try {
-      const tune = page.locator('button:has(i:text-is("tune")), button[aria-label*="setting" i]').last();
-      if (!(await tune.isVisible().catch(() => false))) {
+      let tune: Locator | null = null;
+      for (const selector of FLOW_SELECTORS.settings.openButton) {
+        const candidate = page.locator(selector).last();
+        if (await candidate.isVisible().catch(() => false)) {
+          tune = candidate;
+          break;
+        }
+      }
+      if (!tune) {
         console.log(chalk.gray('⚙️  Agent-settings button not found — relying on handleAssistantApproval for confirms.'));
         return;
       }
@@ -283,6 +297,34 @@ export class FlowImageGenerator {
           } else {
             await page.keyboard.press('Escape').catch(() => {});
           }
+        }
+      }
+
+      // 3. Aspect ratio — CONFIRMED live 2026-09-07 (lantern-lake, read-only
+      //    DOM inspection, no credits spent; see FLOW_SELECTORS.settings and
+      //    CLAUDE.md "Aspect ratio (vertical/horizontal output)"). Two
+      //    independent role="radio" groups (image generation: 5 options;
+      //    video generation: 2 options, 16:9/9:16 only) are both already
+      //    visible once the panel is open — no dropdown to click open first.
+      //    A text substring match on the label alone matches whichever
+      //    group(s) actually contain that ratio, which is exactly the wanted
+      //    behavior (set image AND video generation together in one pass).
+      if (wantRatioLabel) {
+        const radios = page.locator(`[role="radio"]:has-text("${wantRatioLabel}")`);
+        const count = await radios.count().catch(() => 0);
+        let radiosChanged = 0;
+        for (let i = 0; i < count; i++) {
+          const radio = radios.nth(i);
+          if (!(await radio.isVisible().catch(() => false))) continue;
+          if ((await radio.getAttribute('aria-checked').catch(() => null)) === 'true') continue;
+          await radio.click().catch(() => {});
+          radiosChanged++;
+        }
+        if (radiosChanged > 0) {
+          changed = true;
+          console.log(chalk.yellow(`⚙️  Flow aspect ratio → ${wantRatioLabel} (${radiosChanged} generation mode(s)).`));
+        } else if (count === 0) {
+          console.log(chalk.gray(`⚙️  Aspect-ratio control ("${wantRatioLabel}") not found in Flow's settings panel — leaving as-is.`));
         }
       }
 
@@ -754,7 +796,7 @@ export class FlowImageGenerator {
     //    page). Then open the assistant panel and start a FRESH session so no
     //    prior conversation context ("I already made X — want Y next?") derails
     //    this generation.
-    await this.configureAgent(page, { videoModel: options.agentVideoModel });
+    await this.configureAgent(page, { videoModel: options.agentVideoModel, aspectRatio: options.aspectRatio });
     await this.openAssistantPanel(page);
     await this.startFreshSession(page);
     await this.verifyNoBillingModals(page);

@@ -144,6 +144,43 @@ export const FLOW_SELECTORS = {
     ],
   },
 
+  // Agent settings panel (FlowImageGenerator.configureAgent) — "Confirm
+  // before generating", video model, and aspect ratio all live here.
+  // CONFIRMED live 2026-09-07, lantern-lake (read-only DOM inspection, no
+  // credits spent):
+  settings: {
+    // The exact aria-label is "Settings" (Material icon ligature "tune",
+    // rendered as plain text content on the button — NOT inside an <i> tag
+    // the way older icons in this codebase were). A broad
+    // `aria-label*="setting" i` substring ALSO matches an unrelated "Tile
+    // grid settings" button elsewhere on the page, and a hidden third match
+    // exists too (`count()` returned 3 for that substring alone) — combining
+    // both into one selector and taking `.last()` can silently resolve to a
+    // hidden, non-visible element depending on DOM order (this was a real,
+    // live latent bug, not hypothetical: the broad selector's `.last()`
+    // reported `isVisible() === false` on the actual live page). Kept as a
+    // priority list (try in order, first VISIBLE one wins — same pattern as
+    // `chat.panelToggle`/`chat.newSession` below) with the exact match first.
+    openButton: [
+      'button[aria-label="Settings"]',
+      'button:has(i:text-is("tune"))',
+      'button[aria-label*="setting" i]',
+    ],
+    // TWO independent `role="radio"` groups inside the open settings panel —
+    // image generation (5 options: 16:9, 4:3, 1:1, 3:4, 9:16) and video
+    // generation (2 options: 16:9, 9:16 only). Each radio's visible text is a
+    // Material icon ligature immediately followed by the ratio label with NO
+    // separator (e.g. `"crop_9_169:16"`, `"crop_16_916:9"`) — there is no
+    // dropdown to open first, both groups are visible as soon as the panel
+    // is. `aria-checked="true"/"false"` reliably reflects the current
+    // selection. A `:has-text("9:16")`/`:has-text("16:9")` substring match on
+    // just the ratio label is unambiguous within each group (verified: no
+    // other option's ligature+label text contains another ratio's label as a
+    // substring) and deliberately matches BOTH groups at once when the label
+    // exists in both — setting image AND video generation to the same ratio
+    // in one pass is the desired behavior, not a bug to filter out.
+  },
+
   // Voice reference library — the same "+" asset picker used for reference
   // images has a "Voices" tab of Flow's own named preset voices (e.g. "Kore",
   // "Gacrux"). There is no way to attach a custom/cloned voice sample — only

@@ -18,6 +18,8 @@ export interface VideoGenerationOptions {
   flowWorkspaceUrl?: string;
   /** Video model id (see VIDEO_MODEL_LABELS). Selected once in the agent settings. */
   model?: string;
+  /** Aspect ratio id (see ASPECT_RATIO_LABELS). Selected once in the agent settings — confirmed live 2026-09-07, see CLAUDE.md. */
+  aspectRatio?: string;
   /** Flow preset voices (+ optional Customize Performance text) for characters who speak in this scene — see FlowImageGenerator.attachVoiceReferences. */
   voiceReferences?: { name: string; performance?: string }[];
   /**
@@ -136,7 +138,7 @@ export class FlowVideoGenerator {
     // 1. Workspace + fresh session (context isolation).
     const flowWorkspaceUrl = await FlowImageGenerator.enterCreationWorkspace(page, options.flowWorkspaceUrl, options.debug);
     await FlowImageGenerator.verifyNoBillingModals(page);
-    await FlowImageGenerator.configureAgent(page, { videoModel: options.model });
+    await FlowImageGenerator.configureAgent(page, { videoModel: options.model, aspectRatio: options.aspectRatio });
     await FlowImageGenerator.openAssistantPanel(page);
     await FlowImageGenerator.startFreshSession(page);
     await FlowImageGenerator.verifyNoBillingModals(page);

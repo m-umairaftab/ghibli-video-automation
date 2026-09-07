@@ -98,6 +98,73 @@ Every browser-touching command (`references`, `scenes`, `run`, `character`,
   propose this approach again; the dedicated per-engine profile directories
   above remain the only sanctioned browser profiles for this project.
 
+## Aspect ratio (vertical/horizontal output)
+
+Every generated image/video is produced at one aspect ratio per project,
+set via `story.config.aspectRatio` (`src/core/types.ts`, `StoryConfigSchema`)
+— a persistent per-project setting authored at the top of `story.json`,
+exactly like `story.config.videoModel` already works. There is deliberately
+no CLI flag to override it per-run (same precedent as `videoModel`, which has
+never had one either): the ratio is a property of the project's output, not
+a one-off run choice, so it belongs in the file that already owns that kind
+of decision.
+
+- **`"9:16"` (vertical) is the default** — targets YouTube Shorts/Reels. This
+  changed from the implicit old behavior (whatever ratio Flow defaulted to,
+  effectively horizontal) as of 2026-09-07.
+- **`"16:9"` (horizontal)** is the opt-in alternative for a traditional
+  widescreen cut — set `"aspectRatio": "16:9"` in `story.config` when
+  authoring/editing a project's `story.json`.
+- Both ids are validated by `ASPECT_RATIO_IDS` (`src/core/config.ts`) at
+  `validate`/`compile` time — an unknown value fails fast, same as an unknown
+  `videoModel`.
+- The setting doesn't feed `computeCharacterHash`/`computeLocationHash`/
+  `computeSceneHash` (only `story.config`, not `Character`/`Location`/`Scene`
+  objects, are hashed — same as `videoModel` and `compose`), so changing it
+  never marks existing generated work STALE. Changing aspect ratio mid-project
+  does NOT automatically regenerate anything already `GENERATED`/`COMPLETED` —
+  those keep their old ratio's pixels on disk until you `--force` them.
+
+**CONFIRMED live 2026-09-07 (`lantern-lake`, read-only DOM inspection, zero
+credits spent) — the real control is structurally different from the
+video-model dropdown it was first modeled on.** Opening the agent-settings
+panel (aria-label exactly `"Settings"`, Material icon ligature `"tune"` as
+plain text content — see the `openButton` fix below) reveals **two
+independent `role="radio"` groups already visible, no dropdown to open**:
+  - **Image generation**: 5 options — `16:9`, `4:3`, `1:1`, `3:4`, `9:16`.
+  - **Video generation**: 2 options only — `16:9`, `9:16`.
+Each radio's visible text is a Material icon ligature immediately followed by
+the ratio label with no separator (e.g. `"crop_9_169:16"`, `"crop_16_916:9"`)
+— confirmed a plain substring match on just the label (e.g. `"9:16"`) is
+unambiguous within each group and, deliberately, matches BOTH groups at once
+when the label exists in both, which is exactly what's wanted (set image AND
+video generation to the same ratio in one pass). `aria-checked="true"/"false"`
+reliably reflects the current selection; both groups defaulted to `16:9` on
+this project before any change. `FlowImageGenerator.configureAgent`
+(`src/flow/image-generator.ts`) now clicks every unchecked matching radio,
+then the existing `Save` button. `FLOW_SELECTORS.settings` in
+`src/browser/selectors.ts` documents this in full.
+
+**Same inspection also caught and fixed a real, live latent bug in the
+settings-button lookup itself** (pre-dating this aspect-ratio work, so it was
+silently degrading every `configureAgent` call, not just the new aspect-ratio
+step): the old selector combined `button:has(i:text-is("tune"))` with the
+broad `button[aria-label*="setting" i]` into one CSS string and took
+`.last()`. That broad substring ALSO matches an unrelated "Tile grid
+settings" button elsewhere on the page, plus a third, hidden match
+(`count()` returned 3 for the substring alone) — `.last()` across a combined
+OR selector resolved to that hidden element, and `isVisible()` on it
+genuinely returned `false` on the live page. Fixed by trying an ordered list
+of selectors (exact `aria-label="Settings"` first) and taking the first one
+that's actually visible — the same "priority list, first visible wins"
+pattern already used elsewhere in this file (`chat.panelToggle`,
+`chat.newSession`) — rather than one combined selector needing `.last()` to
+guess right.
+
+Only tested on one project (`lantern-lake`); if this drifts on a future Flow
+UI update, re-inspect live rather than guess a second time, per the
+doorway/threshold lesson below.
+
 ## Google Flow is a conversational assistant (as of 2026-09)
 
 The old "type into the prompt bar → click Generate → get 4 variations" ImageFX
@@ -346,22 +413,83 @@ film, not disconnected shots. `StoryCompiler.lint()` only checks these fields
 are *present* — making them narratively connect to the neighboring scenes is
 the author's (Claude's) job every time a story is written or edited.
 
-### Everything is authored in plain English
+### Story content language — Roman Urdu/Hindi (permanent, as of 2026-09-07)
 
-Every human- or model-readable string in `story.json` — `title`, `theme`,
-`synopsis`, each character/location `name` / `role` / `visualSignature` /
-`canonicalDescription` and every `appearance` field, and every scene field
-(`narrativePurpose`, `phase`, `visualDescription`, `camera.*`, `composition.*`,
-the whole `transition` chain, `continuity.*`, `negativeConstraints`,
-`motionPrompt`, `asmr` entries, and `dialogue.text`) — is written in **plain
-English, Latin script only**. No non-Latin script anywhere, and no untranslated
-foreign words: write "grandmother", not an honorific; "low table" / "sliding
-screen doors" / "sunken hearth", not culture-specific loanwords. `id` slugs stay
-ASCII `snake_case` and describe the role (`char_grandmother`,
-`loc_cottage_interior`), not a proper name. The Studio Ghibli look still applies
-— that is the rendering aesthetic baked into `StoryCompiler`
-(`GHIBLI_STYLE_PROMPT_PREFIX` and the master-reference prompt builders), not the
-language the script is written in.
+**Every new story's narrative content is authored in Roman Urdu/Hindi (Latin
+script) — not English.** This replaces the earlier "everything in plain
+English" rule. `id` slugs are the one exception and always stay ASCII
+`snake_case` describing the role (`char_grandmother`, `loc_cottage_interior`),
+never a proper name, regardless of story language.
+
+Two buckets, split by what the field is *for* — narrative content the
+audience effectively experiences (dialogue, who a character/place is) vs.
+technical direction that only steers Flow's generation (camera, spatial
+layout, motion, safety constraints). This split exists because Flow (a
+Google model) has only ever been driven with English direction on this
+project — moving *narrative* content to Urdu/Hindi is the requested change;
+moving the technical direction fields too would be an unforced reliability
+risk with no upside, so they stay English:
+
+- **Roman Urdu/Hindi** (e.g. "yeh ek khoobsurat kahani hai", not "یہ ایک خوبصورت کہانی ہے" or "यह एक खूबसूरत कहानी है" — Latin letters only, same as the old English-only rule, just a different language): `title`, `theme`, `synopsis`; character `name`, `role`, `personality[]`, `visualSignature`, `canonicalDescription`, every `appearance.*` field (age, gender, face, hair, skinTone, bodyType, clothing, accessories[]); location `name`, `environment`, `architecture`, `geography`, `weather`, `lighting`, `colorPalette`, `visualSignature`, `canonicalDescription`; scene `narrativePurpose`, `phase`, `visualDescription`, the whole `transition.*` chain; `dialogue[].text`.
+- **English, unchanged** (these feed Flow's generation mechanics directly, not the audience-facing story): scene `camera.*` (shotType/movement/angle/position), `composition.*` (foreground/midground/background), `continuity.*` (timeOfDay/weather/activeProps/characterState/clothingState/lightingConditions), `negativeConstraints[]`, `mustHappen[]`, `motionPrompt`, `asmr[]`, `dialogue[].tone`; `voiceDescription`, `flowVoiceName`, `ttsVoice`. Also unchanged: `GHIBLI_STYLE_PROMPT_PREFIX` itself and every hardcoded prompt-scaffolding string in `StoryCompiler` (e.g. `[CHARACTER LOCK]`, `[NEGATIVE CONTINUITY CONSTRAINTS]`) — those are code, not authored content.
+
+No untranslated third language and no non-Latin script anywhere in either
+bucket — write the Roman Urdu/Hindi word, not an English loanword dressed up,
+and never Devanagari/Perso-Arabic script (this was an explicit choice over
+native script — see the reasoning below). The existing "no Japanese, Chinese,
+Korean or other non-Latin characters" negative constraint baked into every
+compiled image prompt (`StoryCompiler.compileImagePrompt`) needs no change —
+Roman Urdu/Hindi is Latin script, so it's already compliant.
+
+**Known risk, not yet empirically tested**: `appearance.*` and the location
+descriptor fields (environment/architecture/weather/lighting/colorPalette) are
+narrative content per the split above, but they're also fed *verbatim* into
+Flow's CHARACTER LOCK / LOCATION LOCK image-generation prompt blocks
+(`compileImagePrompt`) for visual-consistency instructions — unlike
+title/theme/synopsis/dialogue, which a human reads but Flow's image prompt
+never touches directly. Whether Flow reliably parses Roman Urdu/Hindi visual
+descriptors ("ghane kaale baal" for "thick black hair") as well as it parses
+English ones is unconfirmed. Watch for this on the first Urdu/Hindi
+`references` run the same way past UI-drift issues were watched for — if
+character/location consistency degrades, that's the first place to look,
+and the fallback is switching just those fields' *values* to English prose
+while keeping everything else (dialogue, synopsis, etc.) in Urdu/Hindi; no
+schema change needed either way.
+
+Why Roman script over native Urdu (اردو) or Devanagari (हिन्दी): this project's
+whole pipeline assumes Latin-script ASCII-safe text — `id` slugs, the macOS
+`say` TTS fallback (`story.config.compose.dialogue: "tts"`), and the
+content-safety word-lists in `src/story/compiler.ts` (see below) all work on
+literal string matching that a non-Latin script would sidestep entirely
+(macOS `say` has no dedicated Urdu voice, and non-Latin text would need a
+second, parallel safety-word list in a script this codebase has never
+handled). This was a deliberate user choice (2026-09-07), not a default —
+don't revisit it without asking.
+
+**Content-safety word lists now cover Roman Urdu/Hindi too.**
+`MINOR_CODED_WORDS`, `TOUCH_CONTACT_PATTERNS`, `UNSAFE_CONTENT_WORDS`, and
+`ANIMAL_SPECIES_WORDS` in `src/story/compiler.ts` each got a Roman Urdu/Hindi
+addition alongside their original English entries (both are checked — a
+scene's narrative text is a mix of Urdu/Hindi story fields and English
+technical fields per the split above, so both languages need coverage in the
+same pass). These additions are a first-pass draft, not empirically confirmed
+against real Flow rejections the way the English lists were — **review them
+against actual fluency before trusting them as a safety net**, and expect the
+touch/contact list especially to under-match: Urdu/Hindi verbs conjugate far
+more than English, so a handful of root phrases catches much less than the
+English list's equivalent coverage. Expand these lists the same empirical way
+the English ones grew — when a real generation surfaces a gap, add the word
+that was missed.
+
+**Future direction, not yet implemented — told to you when it's ready:**
+the user's intent is for new stories to be actually Urdu/South-Asian in
+setting and cultural texture (not just Ghibli-Japanese-village stories with
+Urdu/Hindi text pasted over them), and for generated characters to eventually
+move from the Ghibli hand-drawn anime look to a photorealistic 3D
+human-likeness style. Neither is implemented yet — `GHIBLI_STYLE_PROMPT_PREFIX`
+and every character-generation code path are UNCHANGED as of this note. Do
+not start building the 3D-realistic character style on your own initiative;
+the user said explicitly they'll brief that separately when ready.
 
 ### Narrative-craft checklist (character arcs vs. generation-friendliness)
 
@@ -428,13 +556,15 @@ flags them:
   true final bookend that mirrors the opening. Two consecutive
   characterless scenic shots read as redundant, not as an escalating close.
 - **`ANIMAL_SPECIES_WORDS` (see `src/story/compiler.ts`) has no fish/aquatic
-  entry** (`cat, kitten, dog, puppy, fox, rabbit, bird, crow, owl, horse,
-  bear, wolf, deer, mouse, raccoon, tanuki` — no "koi"/"fish"). A non-mammal,
-  non-bird spirit-animal character (a spirit koi, etc.) is not classified as
-  an animal by `isLikelyAnimalCharacter`, so give it a non-numeric
-  `appearance.age` (e.g. `"ageless spirit"`) rather than a number — a numeric
-  age on a character not recognized as an animal is checked against
-  `MINOR_AGE_THRESHOLD` as if it were human.
+  entry in either language** (English: `cat, kitten, dog, puppy, fox, rabbit,
+  bird, crow, owl, horse, bear, wolf, deer, mouse, raccoon, tanuki`; Roman
+  Urdu/Hindi: `billi, kutta, kutti, lomdi, khargosh, chidiya, kauwa, ullu,
+  ghoda, bhaloo, bhediya, hiran, chuha` — no "koi"/"fish"/"machhli" in
+  either). A non-mammal, non-bird spirit-animal character (a spirit koi,
+  etc.) is not classified as an animal by `isLikelyAnimalCharacter`, so give
+  it a non-numeric `appearance.age` (e.g. `"ageless spirit"`) rather than a
+  number — a numeric age on a character not recognized as an animal is
+  checked against `MINOR_AGE_THRESHOLD` as if it were human.
 - **Reword trigger vocabulary (see `TOUCH_CONTACT_PATTERNS` etc. above)
   everywhere in a scene, not just in the fields `lint()` checks.** The lint
   only scans `visualDescription`/`transition.*`/`motionPrompt`/

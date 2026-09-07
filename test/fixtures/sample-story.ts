@@ -1,5 +1,5 @@
 import { Character, Location, Scene, Story, StorySchema } from '../../src/core/types.js';
-import { DEFAULT_VIDEO_MODEL } from '../../src/core/config.js';
+import { DEFAULT_VIDEO_MODEL, DEFAULT_ASPECT_RATIO } from '../../src/core/config.js';
 
 export function buildGrandmother(): Character {
   return {
@@ -149,7 +149,7 @@ export function buildSampleStory(overrides: Partial<Story> = {}): Story {
     title: 'A Rainy Afternoon',
     theme: 'A peaceful rainy day at grandmother’s cottage',
     synopsis: 'Hana visits her grandmother’s cottage on a gentle rainy afternoon.',
-    config: { fps: 24, videoModel: DEFAULT_VIDEO_MODEL },
+    config: { fps: 24, videoModel: DEFAULT_VIDEO_MODEL, aspectRatio: DEFAULT_ASPECT_RATIO },
     characters: [buildGrandmother(), buildHana()],
     locations: [buildCottageExterior(), buildCottageInterior()],
     scenes: buildSampleScenes(),

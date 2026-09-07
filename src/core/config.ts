@@ -47,3 +47,35 @@ export function videoModelLabel(model: string): string {
     `Unknown video model "${model}". Known models: ${VIDEO_MODEL_IDS.join(", ")}.`,
   );
 }
+
+// ---------------------------------------------------------------------------
+// Aspect ratio. Default is 9:16 (vertical) for YouTube Shorts; 16:9
+// (horizontal) is the opt-in alternative for a traditional widescreen cut.
+// CONFIRMED live 2026-09-07 against Flow's actual settings panel (see
+// CLAUDE.md "Aspect ratio (vertical/horizontal output)" and
+// FLOW_SELECTORS.settings) — the labels here are the exact ratio text Flow's
+// own UI shows. FlowImageGenerator.configureAgent still degrades to a no-op
+// (never throws) if the control isn't found on a future Flow UI change, same
+// as the settings-button lookup.
+// ---------------------------------------------------------------------------
+export const DEFAULT_ASPECT_RATIO = "9:16";
+
+/** Aspect ratio id -> the exact option label expected in Flow's aspect-ratio selector. */
+export const ASPECT_RATIO_LABELS: Record<string, string> = {
+  "9:16": "9:16",
+  "16:9": "16:9",
+};
+
+export const ASPECT_RATIO_IDS = Object.keys(ASPECT_RATIO_LABELS);
+
+/** Resolve an aspect ratio id (or an exact label) to its dropdown label. Throws on unknown. */
+export function aspectRatioLabel(ratio: string): string {
+  if (ASPECT_RATIO_LABELS[ratio]) return ASPECT_RATIO_LABELS[ratio];
+  const byLabel = Object.values(ASPECT_RATIO_LABELS).find(
+    (l) => l.toLowerCase() === ratio.toLowerCase(),
+  );
+  if (byLabel) return byLabel;
+  throw new Error(
+    `Unknown aspect ratio "${ratio}". Known aspect ratios: ${ASPECT_RATIO_IDS.join(", ")}.`,
+  );
+}
