@@ -1301,24 +1301,23 @@ non-zero). `pnpm ghibli compose` runs the same phase standalone.
   compose feature that needs them without checking `ffmpeg -filters` first.
   `ffmpegAvailable()` / `ttsAvailable()` are memoised per process — the `say`
   probe alone is ~1-2 s, so never un-memoise them.
-  - **`brew install ffmpeg-full` (the obvious fix, user-approved 2026-09-07)
-    is a dead end on this machine — confirmed failing, don't retry it.**
-    Homebrew dropped macOS Intel x86_64 support as of ~September 2026; this
-    machine is Intel, so `ffmpeg-full`'s dependency chain (`gmp` specifically)
-    has no bottle and falls back to a from-source build that fails at
-    `autoreconf` (`autoreconf: error: cannot chdir to : No such file or
-    directory`), and brew then prints its own "we do not support this
-    platform any longer, try MacPorts" message. The existing plain `ffmpeg`
-    (`/usr/local/bin/ffmpeg`, currently 8.1) was untouched by the failed
-    attempt — nothing to clean up. Subtitles/captions remain unbuilt.
-    Real remaining options, none attempted (each is its own explicit-consent
-    decision, not a retry of this one): (a) MacPorts instead of Homebrew —
-    a second, parallel package manager, real footprint; (b) a manual
-    from-source ffmpeg build with `--enable-libass` outside brew; (c) drop
-    burnt-in subtitles and render captions as a separate `.srt`/`.vtt`
-    sidecar file instead (no ffmpeg filter needed, just a text-timing
-    export) if the actual need is "captions exist," not "burnt into the
-    video." Ask the user which they'd prefer rather than picking one.
+  - **Subtitles/captions are a deliberately dropped feature, not a pending
+    one — decided with the user 2026-09-07, don't resurrect it without
+    asking again.** The obvious fix, `brew install ffmpeg-full` for libass,
+    is a dead end on this machine anyway: Homebrew dropped macOS Intel
+    x86_64 support as of ~September 2026, this machine is Intel, and
+    `ffmpeg-full`'s dependency chain (`gmp` specifically) has no bottle and
+    fails building from source at `autoreconf`. But the real reason this
+    isn't worth chasing (MacPorts, a manual from-source libass build, or a
+    no-install `.srt`/`.vtt` sidecar-caption alternative) is that the user,
+    on reflection, decided burnt-in captions aren't actually needed for this
+    project's content: scenes are visual/ASMR-driven with deliberately light
+    dialogue (see the Narrative-craft checklist's "~6-9 lines" guidance —
+    often zero for a daily short), YouTube auto-generates its own captions
+    on upload, and YouTube upload is manual anyway so the user can add
+    captions by hand there if a specific video ever needs them. If this
+    genuinely becomes a recurring need later, the sidecar `.srt`/`.vtt`
+    route (no ffmpeg filter, no install) is the one to reach for first.
 - **Idempotent**: `pipeline-state.json` `final.compositionHash` covers the
   ordered scene video hashes + durations, the resolved compose config, the
   dialogue lines (text hash + placement), every scene's sfx cues (file hash +
