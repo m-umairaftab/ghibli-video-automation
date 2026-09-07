@@ -1,0 +1,24 @@
+{
+  "id": "char_husband",
+  "name": "Danish",
+  "role": "Sara's husband and father, early 30s, warm and grounded family man",
+  "appearance": {
+    "age": "32 years old",
+    "gender": "adult man",
+    "face": "friendly oval face, expressive dark-brown eyes, neat short beard with realistic texture, strong but natural eyebrows, straight nose, relaxed genuine smile",
+    "hair": "thick, naturally styled dark hair",
+    "skinTone": "warm medium-brown South Asian complexion, natural skin texture",
+    "bodyType": "average adult male build, believable natural proportions, relaxed neutral posture",
+    "clothing": "clean off-white ivory cotton kurta shalwar with a muted sage-green lightweight waistcoat, simple traditional tailoring, no flashy patterns",
+    "accessories": []
+  },
+  "personality": [
+    "warm",
+    "responsible",
+    "calm family man",
+    "protective of his family"
+  ],
+  "visualSignature": "thick dark hair, neat short beard, ivory kurta with a sage-green waistcoat",
+  "canonicalDescription": "Danish, a warm and believable South Asian husband and father in his early 30s, with a friendly oval face, expressive dark-brown eyes, a neat short beard, and thick naturally styled dark hair, wearing an ivory cotton kurta shalwar with a muted sage-green waistcoat.",
+  "voiceDescription": "warm, calm adult male voice, friendly and steady pace, gentle authority"
+}

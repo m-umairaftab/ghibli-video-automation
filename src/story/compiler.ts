@@ -1,4 +1,4 @@
-import { GHIBLI_STYLE_PROMPT_PREFIX } from '../core/config.js';
+import { CHARACTER_STYLE_PROMPT_PREFIX } from '../core/config.js';
 import { Character, Scene, Story } from '../core/types.js';
 import { CharacterRegistry } from './characters.js';
 import { LocationRegistry } from './locations.js';
@@ -260,7 +260,7 @@ export class StoryCompiler {
    * Minor-coding and the unsafe-content blocklist are hard errors (a human
    * character reading as a minor, or explicit unsafe-content words, have
    * either caused a real rejection on this project or have essentially no
-   * legitimate use in a Ghibli-style family story). Touch/contact language,
+   * legitimate use in a family-friendly story). Touch/contact language,
    * doorway/threshold close framing, on-screen-text mentions, and scene
    * crowding are warnings — the evidence for each is real but not
    * sufficient/necessary on its own (e.g. Scene 5 failed identically with
@@ -275,15 +275,29 @@ export class StoryCompiler {
       if (!isLikelyAnimalCharacter(char)) {
         const ageMatch = char.appearance.age.match(/\d{1,3}/);
         const numericAge = ageMatch ? parseInt(ageMatch[0], 10) : undefined;
+        // allowMinorCharacter: an explicit, per-character author override for
+        // a deliberately-minor-coded character (e.g. a recurring family's own
+        // child) backed by real generation evidence, not a default way to
+        // write one — downgrades these two checks to a warning instead of a
+        // hard block. See CharacterSchema.allowMinorCharacter's doc comment.
+        const push = char.allowMinorCharacter ? warnings.push.bind(warnings) : errors.push.bind(errors);
         if (numericAge !== undefined && numericAge < MINOR_AGE_THRESHOLD) {
-          errors.push(
-            `Character "${char.id}" has a stated age of ${numericAge}, under ${MINOR_AGE_THRESHOLD} — Flow reliably blocks human characters coded as minors. Age them up to ${MINOR_AGE_THRESHOLD}+ or make the character non-human.`
+          push(
+            `Character "${char.id}" has a stated age of ${numericAge}, under ${MINOR_AGE_THRESHOLD}${
+              char.allowMinorCharacter
+                ? ' — allowMinorCharacter is set, so this is a reminder, not a block: verify Flow still accepts it for this character.'
+                : ' — Flow reliably blocks human characters coded as minors. Age them up to ' + MINOR_AGE_THRESHOLD + '+, make the character non-human, or set allowMinorCharacter: true with real evidence Flow accepts it.'
+            }`
           );
         }
         const codedWords = wordMatches(`${char.appearance.age} ${char.appearance.gender} ${char.canonicalDescription} ${char.role}`, MINOR_CODED_WORDS);
         if (codedWords.length > 0) {
-          errors.push(
-            `Character "${char.id}" reads as a minor (matched: ${codedWords.join(', ')}) — Flow reliably blocks this. Rewrite as an unambiguous adult (20s+) or make the character non-human.`
+          push(
+            `Character "${char.id}" reads as a minor (matched: ${codedWords.join(', ')})${
+              char.allowMinorCharacter
+                ? ' — allowMinorCharacter is set, so this is a reminder, not a block: verify Flow still accepts it for this character.'
+                : ' — Flow reliably blocks this. Rewrite as an unambiguous adult (20s+), make the character non-human, or set allowMinorCharacter: true with real evidence Flow accepts it.'
+            }`
           );
         }
       }
@@ -364,7 +378,7 @@ export class StoryCompiler {
 
   public static compileImagePrompt(scene: Scene, story: Story, charRegistry: CharacterRegistry, locRegistry: LocationRegistry): string {
     const parts: string[] = [];
-    parts.push(GHIBLI_STYLE_PROMPT_PREFIX);
+    parts.push(CHARACTER_STYLE_PROMPT_PREFIX);
 
     const location = locRegistry.get(scene.locationId);
     const activeChars = scene.characterIds.map((id) => charRegistry.get(id));
@@ -485,7 +499,7 @@ export class StoryCompiler {
 
   public static compileVideoPrompt(scene: Scene, charRegistry: CharacterRegistry): string {
     const parts: string[] = [];
-    parts.push(`Animate the provided keyframe in authentic hand-drawn animation cadence.`);
+    parts.push(`Animate the provided keyframe with natural, photorealistic cinematic motion.`);
 
     if (scene.isAerial) {
       parts.push(

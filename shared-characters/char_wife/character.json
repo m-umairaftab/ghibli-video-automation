@@ -1,0 +1,27 @@
+{
+  "id": "char_wife",
+  "name": "Sara",
+  "role": "Sara — wife and mother, late 20s, beautiful, slim, and graceful",
+  "appearance": {
+    "age": "27 years old",
+    "gender": "adult woman",
+    "face": "soft slim oval face (not wide or round), delicate refined features, large expressive dark-brown eyes, naturally defined eyebrows, small elegant nose, soft full lips, clearly visible natural dimples when smiling, warm bright beautiful smile",
+    "hair": "hair fully covered by a hijab, no hair visible",
+    "skinTone": "warm glowing South Asian complexion, natural skin texture",
+    "bodyType": "slim, graceful adult female build, natural slender proportions, relaxed neutral posture",
+    "clothing": "simple single solid-color modest kurta (warm rust-brown or deep mustard tone), minimal delicate embroidery only along the neckline, no busy patterns, no multiple colors. Hijab: a clean, modern, no-pin instant-style wrap in one solid matching or complementary color — smooth and snug around the face with no bulky loose fabric, a single soft even drape falling over one shoulder, the polished minimal wrap style of ready-to-wear hijabs, not a loosely draped shawl",
+    "accessories": [
+      "small delicate nose stud",
+      "very small understated earrings"
+    ]
+  },
+  "personality": [
+    "caring",
+    "graceful",
+    "witty",
+    "patient with the kids"
+  ],
+  "visualSignature": "slim beautiful face with natural dimples, solid warm-toned kurta, snug clean-wrapped hijab",
+  "canonicalDescription": "Sara, a beautiful, slim, and graceful South Asian wife and mother in her late 20s, with a soft slim oval face, large expressive dark-brown eyes, natural dimples, and a warm bright smile, wearing a simple solid warm-toned kurta with a snugly wrapped matching hijab and a small nose stud.",
+  "voiceDescription": "warm, expressive adult female voice, gentle but quick and witty in delivery"
+}

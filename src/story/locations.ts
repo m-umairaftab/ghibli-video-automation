@@ -1,6 +1,6 @@
 import * as path from 'path';
 import { Location, LocationSchema } from '../core/types.js';
-import { GHIBLI_STYLE_PROMPT_PREFIX } from '../core/config.js';
+import { CHARACTER_STYLE_PROMPT_PREFIX } from '../core/config.js';
 
 export class LocationRegistry {
   private locations: Map<string, Location> = new Map();
@@ -87,14 +87,14 @@ export class LocationRegistry {
           );
 
     return [
-      GHIBLI_STYLE_PROMPT_PREFIX,
+      CHARACTER_STYLE_PROMPT_PREFIX,
       `MASTER LOCATION REFERENCE ESTABLISHING BACKGROUND:`,
       `LOCATION: ${loc.name}`,
       `ENVIRONMENT & ARCHITECTURAL BLUEPRINT: ${canonicalDesc}`,
-      `COMPOSITION & FRAMING: Clean architectural background establishing shot. Wide landscape composition, authentic Studio Ghibli painted background art. Absolutely zero human characters, zero character distractions. Pure environmental and structural layout.`,
-      `LIGHTING & COLOR: Soft natural ambient daylight, rich watercolor texture gradients, clear architectural lines.`,
+      `COMPOSITION & FRAMING: Clean architectural background establishing shot, photorealistic environment photography, framed to fill the requested output aspect ratio. Absolutely zero human characters, zero character distractions. Pure environmental and structural layout.`,
+      `LIGHTING & COLOR: Soft natural cinematic ambient daylight, photorealistic material and texture detail, clean architectural lines.`,
       `STRICT ARCHITECTURAL LOCK: Exact building geometry, roof tiles and materials, wooden beams, window shapes, and surrounding landscape features. Master reference anchor for location consistency across all scenes.`,
-      `NO TEXT OR ANNOTATIONS: Do not render any text, letters, words, numbers, labels, captions, titles, watermarks, logos or signage anywhere in the image. Absolutely no Japanese, Chinese, Korean or other non-Latin characters. Pure environment painting only.`,
+      `NO TEXT OR ANNOTATIONS: Do not render any text, letters, words, numbers, labels, captions, titles, watermarks, logos or signage anywhere in the image. Absolutely no Japanese, Chinese, Korean or other non-Latin characters. Pure environment shot only.`,
     ].join('\n\n');
   }
 }

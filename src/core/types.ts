@@ -46,6 +46,20 @@ export const CharacterSchema = z.object({
    * dialogue was never voiced natively by Flow and needs a local dub instead.
    */
   ttsVoice: z.string().optional(),
+  /**
+   * Explicit, deliberate author acknowledgment that this character is
+   * intentionally coded as a minor (e.g. a recurring family's own child) and
+   * the standing minor-coding block in StoryCompiler.lint() —
+   * MINOR_AGE_THRESHOLD / MINOR_CODED_WORDS, a hard error by default because
+   * Flow has genuinely rejected a human-minor character before — should not
+   * apply to THIS character. Downgrades those two checks from an error to a
+   * warning for this character only; every other character in the story is
+   * still checked normally. Only set this after real, specific evidence that
+   * Flow accepts it for this case (see CLAUDE.md "Shared character library"
+   * / the family characters) — never as a default way to write a child
+   * character, and never to silently work around a real rejection.
+   */
+  allowMinorCharacter: z.boolean().optional(),
 });
 export type Character = z.infer<typeof CharacterSchema>;
 

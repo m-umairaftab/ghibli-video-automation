@@ -9,7 +9,7 @@ export async function initCommand(projectId: string, options: InitOptions = {}):
   const store = new ProjectStore();
   const projDir = store.scaffoldProject(projectId);
 
-  console.log(chalk.bold.cyan('\n🎬 Ghibli Video Production — Project Scaffold'));
+  console.log(chalk.bold.cyan('\n🎬 AI Video Production — Project Scaffold'));
   console.log(chalk.gray(`Project ID: ${projectId}`));
   console.log(chalk.gray(`Directory:  ${projDir}`));
   if (options.theme) {

@@ -27,6 +27,7 @@ All commands are run as `pnpm ghibli <command> ...` from the project root.
 | [`status`](#status) | Print pipeline state as a table |
 | [`character`](#character) | Re-sync one character after editing it |
 | [`location`](#location) | Re-sync one location after editing it |
+| [`share-character`](#share-character) | Promote a character into the cross-project shared library |
 | [`test-flow`](#test-flow) | Standalone Flow image smoke test |
 | [`test-video`](#test-video) | Standalone Flow image-to-video smoke test |
 | [`import-video`](#import-video) | Register a manually-downloaded scene video |
@@ -246,6 +247,32 @@ pnpm ghibli location <location-id> -p, --project <projectId> \
 **Example:**
 ```bash
 pnpm ghibli location loc_cottage_interior --project sakura-village
+```
+
+---
+
+### `share-character`
+
+**Purpose:** Promotes an already-generated, approved character from one
+project into the cross-project `shared-characters/` library (see
+[CLAUDE.md](CLAUDE.md) "Shared character library"), so a recurring cast
+member (e.g. a family that appears across many independent stories) keeps
+the exact same look — and voice, if set — everywhere. Reuse elsewhere is a
+plain local-file copy the next time `references`/`run` runs in another
+project, never a fresh Flow generation. Requires the character to already
+be `GENERATED` in the source project (run `references` there first).
+Refuses to overwrite an existing shared entry unless `--force` is passed.
+
+**Command:**
+```bash
+pnpm ghibli share-character <character-id> -p, --project <projectId> \
+  [--as <sharedId>] \
+  [-f, --force]
+```
+
+**Example:**
+```bash
+pnpm ghibli share-character char_dad --project weekly-story-01 --as char_dad
 ```
 
 ---

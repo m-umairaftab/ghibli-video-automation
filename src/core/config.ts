@@ -1,5 +1,15 @@
-export const GHIBLI_STYLE_PROMPT_PREFIX =
-  "Generate a highly detailed static image illustration. Whimsical hand-drawn Japanese animation aesthetic, soft watercolor textures, rich environmental details, painted background, nostalgic atmosphere, high-quality anime cel.";
+// Renamed from GHIBLI_STYLE_PROMPT_PREFIX (2026-09-07): the project's
+// generation output moved from a hand-drawn Ghibli-anime look to a
+// photorealistic one (real human likeness, not illustrated, and — as of the
+// same day's second revision — NOT a "3D-rendered CGI" look either; that
+// first revision's "3D-rendered CGI... big-budget animated film" framing is
+// exactly what produced the more cartoon-stylized, big-eyed results on the
+// family's two children, which the user explicitly did not want). The
+// project/repo name is unchanged, but this constant's OLD name would now
+// describe the wrong style. See CLAUDE.md "Visual style — photorealistic
+// (not Ghibli-anime, not CGI/3D-render)".
+export const CHARACTER_STYLE_PROMPT_PREFIX =
+  "Generate a highly detailed, photorealistic cinematic reference. Original fictional people and places only — never resembling any real person, celebrity, or influencer. Faces naturally attractive and expressive but grounded and believable, not extraordinarily perfect. Realistic human skin texture with subtle pores and natural facial asymmetry, realistic hands and believable anatomy, true-to-life proportions, soft natural cinematic lighting, warm and wholesome family-friendly tone. Avoid glossy AI beauty, plastic or porcelain skin, doll-like faces, exaggerated eyes, fashion-model styling, cinematic over-processing or airbrushing, studio fashion-shoot glamour, and — just as much as a 2D illustration or hand-drawn anime cel style — a CGI or 3D-render/animated-movie look.";
 
 export const DEFAULT_MASTER_REFERENCE_TIMEOUT_MS = 180000;
 export const DEFAULT_IMAGE_TIMEOUT_MS = 180000;

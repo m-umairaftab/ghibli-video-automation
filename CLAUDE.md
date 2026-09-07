@@ -84,6 +84,33 @@ Every browser-touching command (`references`, `scenes`, `run`, `character`,
   can't either, it's a Google account issue to resolve via
   `myaccount.google.com`/account recovery, not a code fix. Before resuming
   Flow work on `chrome`, confirm this lockout has actually cleared.
+- **`FlowClient.isAuthPage()` false-positived on a genuinely logged-in
+  `flow.google.com` dashboard — observed 2026-09-07, `family-cast`, root
+  cause not fully diagnosed.** Mid-session, `.browser-profile`'s Chrome
+  needed a fresh interactive sign-in (unremarkable on its own — happens
+  sometimes). After the user completed it, a script polling
+  `!(await FlowClient.isAuthPage(page))` at the plain `flow.google.com/`
+  landing page never cleared, for 30+ seconds — yet a screenshot the user
+  took of that exact URL, at that time, showed a fully working, logged-in
+  dashboard (existing project thumbnails, account avatar, working "New
+  project" button). Whichever of `isAuthPage`'s three checks (URL substring,
+  page title, `FLOW_SELECTORS.auth.signInButton` visibility) misfired was
+  never isolated — don't assume which one without re-inspecting live.
+  **Workaround, not a codebase fix**: wait on positive evidence the
+  dashboard is actually usable instead — `FLOW_SELECTORS.landing.newProjectButton`
+  or `.existingProjectCard` visible — rather than the absence of an auth
+  wall. This resolved cleanly and immediately. `enterCreationWorkspace`
+  itself (`src/flow/image-generator.ts`) was NOT patched, since the
+  interactive `HumanInteraction.waitForUserConfirmation` path it uses on a
+  real auth page is unaffected by this — this only bit a *non-interactive*
+  script polling the same check in a loop, a usage pattern the production
+  CLI doesn't have. **Separate operational lesson from the same
+  session**: repeatedly `kill`-ing and relaunching the `.browser-profile`
+  Chrome process in quick succession (chasing the stuck check) may itself
+  be the kind of rapid/unusual activity pattern that has triggered Google
+  account-level friction before (see the lockout note above) — prefer
+  waiting out one attempt over rapid kill-and-retry cycles when a session
+  seems stuck.
 - **Rejected fix, do not re-implement: pointing automation at the user's real,
   already-logged-in personal Chrome profile.** A `-P, --profile-dir <path>`
   CLI flag was built (2026-09-04) to let `BrowserManager` target any existing
@@ -164,6 +191,27 @@ guess right.
 Only tested on one project (`lantern-lake`); if this drifts on a future Flow
 UI update, re-inspect live rather than guess a second time, per the
 doorway/threshold lesson below.
+
+**Confirmed working end-to-end on a second, real project 2026-09-07
+(`family-cast`)** — `configureAgent` logged `⚙️ Flow aspect ratio → 9:16 (2
+generation mode(s))` and every one of the 6 character reference images came
+out at exactly 768×1376 px (9:16). **But the location reference did NOT** —
+it came out 1376×768 (16:9, the wrong orientation). Root cause: unrelated to
+the aspect-ratio radios at all — `LocationRegistry.buildMasterReferencePrompt`
+(`src/story/locations.ts`) had its own hardcoded prompt text, "**Wide
+landscape composition**," in the `COMPOSITION & FRAMING` line, fighting the
+UI-level 9:16 setting with an explicit contradictory instruction in the
+prompt itself. `CharacterRegistry.buildMasterReferencePrompt`
+(`src/story/characters.ts`) never had an equivalent phrase, which is exactly
+why only locations were affected. Fixed the same day by removing "Wide
+landscape composition" from that line (now: "framed to fill the requested
+output aspect ratio" — orientation-neutral, doesn't fight either setting).
+The already-generated `family-cast` living-room image was left as-is
+(16:9, not reused by the shared-character mechanism, low stakes for a seed
+project) rather than spending a regeneration on it — but any NEW project's
+location references should come out correctly oriented now. If a future
+location still comes out the wrong way, check for another hardcoded
+orientation word before assuming the UI-level setting is broken again.
 
 ## Google Flow is a conversational assistant (as of 2026-09)
 
@@ -431,7 +479,7 @@ moving the technical direction fields too would be an unforced reliability
 risk with no upside, so they stay English:
 
 - **Roman Urdu/Hindi** (e.g. "yeh ek khoobsurat kahani hai", not "یہ ایک خوبصورت کہانی ہے" or "यह एक खूबसूरत कहानी है" — Latin letters only, same as the old English-only rule, just a different language): `title`, `theme`, `synopsis`; character `name`, `role`, `personality[]`, `visualSignature`, `canonicalDescription`, every `appearance.*` field (age, gender, face, hair, skinTone, bodyType, clothing, accessories[]); location `name`, `environment`, `architecture`, `geography`, `weather`, `lighting`, `colorPalette`, `visualSignature`, `canonicalDescription`; scene `narrativePurpose`, `phase`, `visualDescription`, the whole `transition.*` chain; `dialogue[].text`.
-- **English, unchanged** (these feed Flow's generation mechanics directly, not the audience-facing story): scene `camera.*` (shotType/movement/angle/position), `composition.*` (foreground/midground/background), `continuity.*` (timeOfDay/weather/activeProps/characterState/clothingState/lightingConditions), `negativeConstraints[]`, `mustHappen[]`, `motionPrompt`, `asmr[]`, `dialogue[].tone`; `voiceDescription`, `flowVoiceName`, `ttsVoice`. Also unchanged: `GHIBLI_STYLE_PROMPT_PREFIX` itself and every hardcoded prompt-scaffolding string in `StoryCompiler` (e.g. `[CHARACTER LOCK]`, `[NEGATIVE CONTINUITY CONSTRAINTS]`) — those are code, not authored content.
+- **English, unchanged** (these feed Flow's generation mechanics directly, not the audience-facing story): scene `camera.*` (shotType/movement/angle/position), `composition.*` (foreground/midground/background), `continuity.*` (timeOfDay/weather/activeProps/characterState/clothingState/lightingConditions), `negativeConstraints[]`, `mustHappen[]`, `motionPrompt`, `asmr[]`, `dialogue[].tone`; `voiceDescription`, `flowVoiceName`, `ttsVoice`. Also unchanged: `CHARACTER_STYLE_PROMPT_PREFIX` itself and every hardcoded prompt-scaffolding string in `StoryCompiler` (e.g. `[CHARACTER LOCK]`, `[NEGATIVE CONTINUITY CONSTRAINTS]`) — those are code, not authored content.
 
 No untranslated third language and no non-Latin script anywhere in either
 bucket — write the Roman Urdu/Hindi word, not an English loanword dressed up,
@@ -481,15 +529,90 @@ English list's equivalent coverage. Expand these lists the same empirical way
 the English ones grew — when a real generation surfaces a gap, add the word
 that was missed.
 
-**Future direction, not yet implemented — told to you when it's ready:**
-the user's intent is for new stories to be actually Urdu/South-Asian in
-setting and cultural texture (not just Ghibli-Japanese-village stories with
-Urdu/Hindi text pasted over them), and for generated characters to eventually
-move from the Ghibli hand-drawn anime look to a photorealistic 3D
-human-likeness style. Neither is implemented yet — `GHIBLI_STYLE_PROMPT_PREFIX`
-and every character-generation code path are UNCHANGED as of this note. Do
-not start building the 3D-realistic character style on your own initiative;
-the user said explicitly they'll brief that separately when ready.
+**Visual style — photorealistic 3D, implemented 2026-09-07 (see below).** The
+Ghibli hand-drawn anime look is retired; every character/location/scene now
+renders photorealistic 3D-cinematic. The user's intent is ALSO for new
+stories to be actually Urdu/South-Asian in setting and cultural texture (not
+just Ghibli-Japanese-village stories with Urdu/Hindi text pasted over them)
+— that part is still an authoring-discipline note for Claude at story-brief
+time, not a code change (nothing in `story.json`'s schema encodes "setting"
+as a separate concept from the free-text narrative fields themselves).
+
+### Visual style — photorealistic 3D (not Ghibli-anime), as of 2026-09-07
+
+The rendering aesthetic changed from hand-drawn Ghibli-anime to
+photorealistic, cinematic 3D — real human likeness (natural skin texture,
+true-to-life proportions), not an illustrated/painterly look. This was a
+deliberate, explicit user direction (reference screenshots of other
+creators' AI-generated South-Asian-family-style characters, plus the user's
+own generation prompt for a toddler character, both specified
+"highly realistic cinematic AI-generated," "natural skin texture,"
+"realistic proportions," explicitly NOT anime/cartoon). The project/repo
+name (`ghibli-video-automation`) and the `GHIBLI_STYLE_PROMPT_PREFIX`
+constant's **old** name are unchanged/historical — nothing about "Ghibli" is
+in the actual generation prompts anymore.
+
+- **`CHARACTER_STYLE_PROMPT_PREFIX`** (`src/core/config.ts`, renamed from
+  `GHIBLI_STYLE_PROMPT_PREFIX`) is the shared style prefix prepended to
+  every character reference, location reference, and scene image prompt
+  (`src/story/characters.ts`, `src/story/locations.ts`,
+  `src/story/compiler.ts`). Its wording explicitly says "NOT a 2D
+  illustration, NOT hand-drawn, NOT a traditional cartoon or anime cel
+  style" — a positive+negative pairing, same pattern the rest of this
+  codebase uses for style-locking (e.g. `[NEGATIVE CONTINUITY CONSTRAINTS]`).
+- Every other hardcoded "Ghibli"/"anime"/"hand-drawn"/"watercolor" phrase
+  that fed an actual generation prompt was updated too: the character
+  master-reference's lighting line (now "photorealistic 3D-rendered skin
+  and material detail... no illustrated linework, no flat 2D cel shading"),
+  the location master-reference's composition/lighting lines (now
+  "photorealistic 3D-rendered environment art"), and
+  `StoryCompiler.compileVideoPrompt`'s opening motion instruction (now
+  "natural, photorealistic cinematic motion" — was "authentic hand-drawn
+  animation cadence").
+- **An `ORIGINALITY` line was added to the character master-reference
+  prompt** ("This is an original fictional character, not based on or
+  resembling any real person, public figure, or existing copyrighted
+  character") — carried over from the user's own reference prompt for the
+  toddler character. Photorealistic human-likeness generation carries a
+  real-person-resemblance risk that a stylized/anime rendering doesn't, so
+  this disclaimer is now a standing part of every character prompt, not
+  just an ad hoc addition for one character.
+- **Empirical answer, 2026-09-07 (`family-cast`, real generation, real
+  credits): no, at least not for these 7 items.** All 6 family characters
+  (2 adults, 2 elderly, 2 children — see "Shared character library" below)
+  plus 1 location generated cleanly on the first or second attempt, zero
+  content-policy rejections. Confirms the photorealistic style is not, by
+  itself, a stricter target than the old anime style was — but this is one
+  story's worth of evidence, not a blanket guarantee; keep applying the same
+  empirical-tracking discipline as the "Flow content-policy triggers"
+  section below if a future photorealistic generation IS rejected on grounds
+  that never showed up under the old style.
+- **Minor-coding safety gate vs. the family's own children — resolved
+  2026-09-07 with a narrow, explicit per-character override, not a global
+  weakening.** The family concept (see "Shared character library" above)
+  includes two young children. `MINOR_AGE_THRESHOLD`/`MINOR_CODED_WORDS` in
+  `src/story/compiler.ts` hard-block ANY human character read as under 18 by
+  default — a deliberate, empirically-grounded gate (a prior 9-year-old
+  character was rejected outright and the story was reworked around a cat
+  instead of relaxing this check). **The user directly tested this
+  themselves in Flow (manually, outside this codebase) with a photorealistic
+  toddler prompt and it succeeded** — real evidence the old anime-era
+  precedent doesn't automatically carry over to the new photorealistic
+  style. Rather than lowering the global threshold or deleting the check
+  (which would silently stop protecting every *other*, non-vetted story),
+  `Character.allowMinorCharacter` (`src/core/types.ts`) is a new, explicit,
+  per-character opt-in: when `true`, `lintContentSafety` downgrades the
+  age-threshold and coded-words checks from a hard error to a warning for
+  **that character only** — every other character in every other story is
+  still blocked by default, exactly as before. Only set this on a character
+  after the same kind of real, specific evidence the family's children had
+  here — never as a default way to author a young character. The family's
+  two children are aged 5-6 (not literally 3) as an extra real-world safety
+  margin on top of that evidence, at the user's own request. **Confirmed
+  live 2026-09-07**: Ali (`char_son`, 6, `allowMinorCharacter: true`)
+  generated cleanly through the automated `references` pipeline itself
+  (not just the user's earlier manual test) — no content-policy rejection,
+  no retry needed.
 
 ### Narrative-craft checklist (character arcs vs. generation-friendliness)
 
@@ -674,6 +797,226 @@ discovering it live mid-generation:
     reworking the story around a child — minor-coded characters generally
     remain a live risk factor even though they weren't the cause in this
     specific case.
+- **Case study — a 3-year-old girl in a frock/dress, `family-cast`
+  char_daughter (Zoya), 2026-09-07.** Confirmed on the SAME photorealistic
+  style that a 3-year-old *boy* (`char_son`/Ali) sails through with no issue
+  in a T-shirt-and-shorts outfit. The identical "pink frock with a small
+  floral print, white leggings" clothing description had already succeeded
+  once before, at age 5-6 — only the age (lowered to 3, to match her
+  brother, per an explicit user request) changed between that success and
+  two consecutive, identical-prompt failures. Switching her clothing to a
+  shalwar kameez (a fuller, more covering traditional outfit) — age still
+  3, everything else unchanged — passed on the very next, first attempt.
+  **Takeaway**: for a very young (toddler-age) human female character
+  specifically, a dress/frock-style outfit appears to be a real, independent
+  content-policy risk factor that the same outfit does NOT carry at an older
+  child age, and that the equivalent age does NOT carry for a boy in
+  covering western wear. This is a narrower, gender-and-age-specific
+  instance of the general "minor-coded characters are a live risk factor"
+  finding above, not a new standalone rule — but concrete enough to act on:
+  **default a toddler/very-young girl character to a fuller, more covering
+  outfit (shalwar kameez, trousers, etc.) rather than a dress/frock,
+  regardless of how innocuous the dress itself reads**, and treat a
+  dress/frock as something to test cautiously (one single generation, not a
+  whole batch) if a story genuinely calls for it on a character that young.
+  Doesn't apply to older children (Zoya's own earlier 5-6yo version in the
+  same frock passed cleanly) or to adult women (Sara's kurta/hijab outfits
+  were never an issue at any point in this project).
+
+## Shared character library (recurring cast across projects)
+
+As of 2026-09-07 this project also supports a **recurring cast that appears
+across many independent story projects** — the flagship use case is one
+family (husband, wife, their two children, and the husband's parents) as
+the standing "main characters," reused across both multi-scene weekly
+stories and quick daily 1-2-scene short/punchline videos. Any given story
+doesn't need the whole cast — one or two family members plus that story's
+own one-off characters (a shopkeeper, a neighbor, whoever) is completely
+normal.
+
+**The problem this solves**: "One Flow workspace per project, forever" (see
+Hard constraints above) means a character generated inside Project A's Flow
+workspace is not reachable from Project B's — there is no cross-project
+Flow-canvas-asset reuse, by design, and that's not changing. But master
+references were never actually tied to Flow-canvas reuse in the first
+place: `resolveReferencePaths` (`src/pipeline/scene-pipeline.ts`) already
+reads a character's reference image as a **plain local file path** from
+`pipeline-state.json`, and `attachReferenceImages` uploads that local file
+into whatever project's workspace is currently open — the same "Add
+ingredients"/upload mechanism used for every scene generation already. So
+reusing a character across projects only ever required keeping its
+approved reference image as a portable local file and uploading it fresh
+into each new project — exactly what a human would do by hand ("Add
+Media" → the file they'd downloaded and kept on their Mac), now automated.
+
+### Folder layout
+
+```
+shared-characters/
+  <id>/
+    character.json     full Character-schema object (src/core/types.ts) — name,
+                        appearance, personality, visualSignature, canonicalDescription,
+                        flowVoiceName/voiceDescription/ttsVoice, etc. — everything a
+                        story.json character entry needs, verbatim
+    reference.png       the one approved master reference image for this character
+```
+
+Sibling to `projects/`, not inside it — a shared character belongs to no
+single story. `SharedCharacterLibrary` (`src/storage/shared-character-library.ts`)
+is the only code that reads/writes this folder.
+
+**Populated 2026-09-07 — the family cast now exists.** Generated in the
+seed project `projects/family-cast/` (a "meet the family" establishing
+scene, not a real story) and promoted into `shared-characters/` via
+`pnpm ghibli share-character`. Went through two revision rounds after the
+first promotion — a style-prefix rewrite (see "Visual style" below, this
+section's table reflects the FINAL state) and a user-feedback pass on
+individual appearances (Sara slimmed down with dimples added; Ali switched
+from a kurta to western T-shirt-and-shorts per the user's original
+reference; Zoya's age lowered from 6 to match her brother Ali, which
+surfaced the dress/frock content-policy case study below; Rehana's dupatta
+reworded twice to actually cover her hair). Each revision re-promoted with
+`share-character --force` once the new images were approved — see "How to
+revise an already-shared character" below for the general procedure this
+established.
+
+| id | name | role |
+|---|---|---|
+| `char_husband` | Danish | Father and husband, 32 |
+| `char_wife` | Sara | Mother and wife, 27 |
+| `char_son` | Ali | Son, 3 (`allowMinorCharacter: true`) |
+| `char_daughter` | Zoya | Daughter, 3 (`allowMinorCharacter: true`) |
+| `char_dada` | Aslam | Paternal grandfather, 62 |
+| `char_dadi` | Rehana | Paternal grandmother, 58 |
+
+Every field in each `shared-characters/<id>/character.json` — including
+`appearance.*` and `canonicalDescription` — is in **English**, a deliberate
+per-character exception to the general Roman Urdu/Hindi story-content rule
+above: these fields feed the image-generation prompt directly, and the
+"known risk, not yet tested" caveat in that section (whether Flow parses
+Roman Urdu/Hindi visual descriptors as reliably as English ones) was judged
+not worth risking on this first, permanent, real-money family generation.
+`name`/`role`/`personality` could in principle have been Urdu/Hindi since
+they don't feed the image prompt, but were kept English too for consistency
+within each character record. When authoring future STORY content (scene
+narrative, dialogue) that uses these characters, that content still follows
+the Roman Urdu/Hindi rule as normal — only the shared character *definition
+records themselves* are the exception, because of what they're used for.
+
+Per-project `projects/<id>/characters/` is completely unchanged — it still
+holds every character used by that story, family members and one-off
+"extra" characters alike, exactly as before. A shared character's local
+file there is just *sourced* differently (copied in, not Flow-generated);
+nothing about scene generation or prompt compilation changes.
+
+### How a story uses a shared character
+
+When authoring a story that includes a recurring cast member, **copy their
+`character.json` contents verbatim into that story's `characters[]` array**,
+keeping the same `id` — don't re-derive or paraphrase the bio from memory.
+The `id` match is the ONLY signal the pipeline uses to recognize a shared
+character; there is no separate schema flag, and `StorySchema`/
+`CharacterSchema` are completely unchanged by this feature. Getting the
+copy exactly right (not just "close") is what keeps the family looking and
+sounding identical across every story — a slightly reworded
+`canonicalDescription` doesn't affect image reuse (the pipeline never looks
+at that text for a shared character), but it would make an author's later
+mental model of the character subtly wrong, so copy it exactly anyway.
+
+### Pipeline behavior
+
+`MasterReferenceGenerator.syncSharedCharacters()` runs automatically —
+first thing, before anything else — inside `generate()` (so `pnpm ghibli
+references` and `pnpm ghibli character <id>` both get it for free) and is
+also called explicitly by `run` before its browser-need decision (so a
+project whose only pending reference work is shared characters never opens
+Flow at all). For every character in the story whose `id` matches an entry
+in `shared-characters/`:
+
+- Compares the shared library's `reference.png` hash against what's already
+  recorded for that character in this project's `pipeline-state.json`.
+  Identical → no-op (`UP_TO_DATE`). Different or missing → copies the file
+  into `projects/<id>/characters/<charId>.png` and marks it `GENERATED`.
+- **Never goes through Flow, regardless of `--force`.** `buildTargets()`
+  excludes any shared-library character from the Flow-generation target
+  list entirely — it is invisible to `planReferences()`'s `pending`/
+  `skipped` bucketing, not merely skipped. This is deliberate: `--force` on
+  `references`/`character` means "I want a fresh Flow render," which must
+  never apply to a character whose whole point is staying visually
+  identical across every project that uses it. If a family member's
+  canonical look ever needs to change, that's a new `share-character
+  --force` promotion (see below) from wherever the new look was generated,
+  not a per-project regeneration.
+- A character with no matching `shared-characters/` entry is completely
+  unaffected — normal Flow generation, exactly as before this feature
+  existed.
+
+### Promoting a character into the library
+
+`pnpm ghibli share-character <character-id> --project <p> [--as <sharedId>]
+[--force]` (`src/cli/commands/share-character.ts`) is the other half: once a
+character has been Flow-generated in some project and the look is approved,
+this copies that project's `characters/<id>.png` + the character's full
+story.json definition into `shared-characters/<sharedId or id>/` — no
+browser, no Flow, pure local file I/O. Refuses to overwrite an existing
+shared entry unless `--force` is passed, same spirit as the "no destructive
+resets" hard constraint: promoting a new look over an established family
+member's canonical image is a deliberate, one-time author decision, never
+an automatic side effect of generating a character somewhere. **Confirmed
+live 2026-09-07**: all six family members promoted cleanly from
+`family-cast` on the first attempt (see the table above).
+
+### Revising an already-shared character's look
+
+A real gap surfaced 2026-09-07 the first time a shared character needed a
+second look: `syncSharedCharacters()` (see "Pipeline behavior" above) runs
+unconditionally, so once a character's `shared-characters/<id>/` entry
+exists, re-running `references` in the SAME seed project just re-copies the
+OLD approved image back in — it never reaches Flow, because that id is no
+longer a Flow-generation target at all (by design). Editing the
+character's `appearance.*` in story.json and re-running `references` alone
+does NOT get you a new render; the sync path wins every time. To actually
+regenerate a shared character's canonical look:
+
+1. Temporarily move the WHOLE `shared-characters/` directory aside (e.g.
+   `mv shared-characters shared-characters.bak-<date>`, then `mkdir
+   shared-characters`) so `syncSharedCharacters()` finds nothing for any id
+   and every character falls back to normal Flow generation for this run.
+2. Edit the character(s) in story.json, `compile`, then `references
+   --only <id> --force` — `--force` is needed even though the definition
+   changed, because the earlier sync call already stamped
+   `pipeline-state.json`'s `definitionHash` to match the (unchanged-looking)
+   current story.json, so a plain run without `--force` sees "already
+   generated, nothing changed" and skips it.
+3. Review the new image, then re-promote with `pnpm ghibli share-character
+   <id> --project <p> --force` (force is required this time — the entry
+   already exists) to update both files in `shared-characters/<id>/`.
+4. Delete the temporary backup from step 1 once satisfied (or keep it as a
+   manual rollback point — it's just a renamed directory, not a git
+   artifact).
+
+No code fix was made for the underlying gap (an explicit "regenerate a
+shared character, bypassing sync just for this run" flag would be the
+clean fix) — this manual procedure was faster to reach for at the time.
+Worth building if this recurs often.
+
+### Daily short/punchline videos
+
+No new project "type" or schema is needed for these — a short is just a
+`projects/<id>/` with as few as 1-2 scenes, using the same `story.json` /
+`pipeline-state.json` / `compile`/`references`/`scenes`/`run` pipeline as a
+full multi-scene weekly story, and drawing on the same shared family cast.
+`totalDurationSeconds` and the scene count are the only things that make it
+"short" — everything else (content-safety lint, the transition-chain
+authoring discipline, aspect ratio, etc.) applies identically.
+
+### Currently character-only, not locations
+
+This mechanism only covers `Character`s (matching what was asked — a
+recurring family). `Location`s still always Flow-generate fresh per
+project. Extending `SharedCharacterLibrary`'s approach to locations (e.g. a
+recurring "the family's house") would be a small, analogous addition if
+that's ever needed — not built now because nothing has asked for it yet.
 
 ## Workflow
 
@@ -692,6 +1035,9 @@ pnpm ghibli compose --project <id>         # just the assembly step: scene clips
 pnpm ghibli status <id>                    # print pipeline-state.json as a table, no browser
 pnpm ghibli character <id> --project <p>   # after editing one character in story.json: recompile + regenerate just that reference
 pnpm ghibli location <id> --project <p>    # same, for one location
+pnpm ghibli share-character <id> --project <p> [--as <sharedId>]  # promote an approved, GENERATED character into
+#                                                                  # shared-characters/ for reuse in OTHER projects — no browser, see
+#                                                                  # "Shared character library" below
 ```
 
 **New production vs. editing an existing one** is just which project ID you

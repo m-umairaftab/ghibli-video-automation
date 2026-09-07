@@ -1,0 +1,26 @@
+{
+  "id": "char_dada",
+  "name": "Aslam",
+  "role": "Sara's father-in-law and Ali & Zoya's grandfather, early 60s",
+  "appearance": {
+    "age": "62 years old",
+    "gender": "elderly man",
+    "face": "distinguished but warm face, gentle smile, subtle forehead lines, natural smile lines, slightly weathered realistic skin, expressive dark-brown eyes, neatly trimmed salt-and-pepper beard",
+    "hair": "short gray-black hair",
+    "skinTone": "slightly weathered warm South Asian complexion",
+    "bodyType": "healthy, humble build, authentic natural age, believable posture",
+    "clothing": "simple ivory-white cotton kurta shalwar with a muted chocolate-brown sleeveless waistcoat",
+    "accessories": [
+      "traditional leather sandals"
+    ]
+  },
+  "personality": [
+    "wise",
+    "humble",
+    "kind",
+    "secretly soft-hearted with his grandchildren"
+  ],
+  "visualSignature": "salt-and-pepper beard, ivory kurta with a chocolate-brown waistcoat, gentle weathered smile",
+  "canonicalDescription": "Aslam, a distinguished and warm South Asian grandfather in his early 60s, with a neatly trimmed salt-and-pepper beard, gentle smile lines, and short gray-black hair, wearing an ivory kurta shalwar with a chocolate-brown waistcoat.",
+  "voiceDescription": "elderly male voice, warm but a little gruff, slow deliberate pace"
+}

@@ -1,0 +1,27 @@
+{
+  "id": "char_dadi",
+  "name": "Rehana",
+  "role": "Sara's mother-in-law and Ali & Zoya's grandmother, late 50s",
+  "appearance": {
+    "age": "58 years old",
+    "gender": "elderly woman",
+    "face": "naturally kind face, soft expressive dark-brown eyes, gentle smile, realistic mature skin, subtle smile lines, naturally shaped eyebrows, calm maternal expression",
+    "hair": "grey hair completely hidden — she wears her taupe dupatta over her head like a proper head covering (worn hijab-style, covering the crown, sides, and hairline), NOT draped loosely around her neck or shoulders like a scarf; zero hair visible anywhere",
+    "skinTone": "warm South Asian complexion, realistic mature skin texture",
+    "bodyType": "graceful, dignified build, natural age-appropriate posture",
+    "clothing": "muted sage-green and warm taupe Pakistani shalwar kameez with delicate cream embroidery, soft taupe dupatta",
+    "accessories": [
+      "small earrings",
+      "simple bangle"
+    ]
+  },
+  "personality": [
+    "loving",
+    "dignified",
+    "talkative",
+    "dotes on her grandchildren"
+  ],
+  "visualSignature": "sage-green shalwar kameez, taupe dupatta worn over her head covering all her hair, warm dignified smile",
+  "canonicalDescription": "Rehana, a graceful and warm South Asian grandmother in her late 50s, with a naturally kind face, soft dark-brown eyes, and a gentle smile, her hair completely covered by a taupe dupatta worn over her head as a proper head covering (not around her neck), wearing a sage-green and warm taupe shalwar kameez.",
+  "voiceDescription": "elderly female voice, warm and affectionate, gentle unhurried pace"
+}

@@ -279,6 +279,29 @@ describe('StoryCompiler.lint — content safety (minor-coding)', () => {
     expect(errors.some((e) => e.includes('char_hana') && e.includes('under 18'))).toBe(true);
   });
 
+  it('allowMinorCharacter downgrades the numeric-age block to a warning, not an error', () => {
+    const story = buildSampleStory();
+    const characters = story.characters.map((c) =>
+      c.id === 'char_hana' ? { ...c, appearance: { ...c.appearance, age: '6 years old' }, allowMinorCharacter: true } : c
+    );
+    const { errors, warnings } = StoryCompiler.lint({ ...story, characters });
+    expect(errors.some((e) => e.includes('char_hana'))).toBe(false);
+    expect(warnings.some((w) => w.includes('char_hana') && w.includes('under 18') && w.includes('allowMinorCharacter'))).toBe(true);
+  });
+
+  it('allowMinorCharacter downgrades the coded-word block to a warning too, and only for that character', () => {
+    const story = buildSampleStory();
+    const characters = story.characters.map((c) =>
+      c.id === 'char_hana' ? { ...c, appearance: { ...c.appearance, age: '6 years old', gender: 'young child' }, allowMinorCharacter: true } : c
+    );
+    const { errors, warnings } = StoryCompiler.lint({ ...story, characters });
+    expect(errors.some((e) => e.includes('char_hana'))).toBe(false);
+    expect(warnings.some((w) => w.includes('char_hana') && w.includes('reads as a minor'))).toBe(true);
+    // char_grandmother is untouched — the override is per-character, not global.
+    expect(errors.some((e) => e.includes('char_grandmother'))).toBe(false);
+    expect(warnings.some((w) => w.includes('char_grandmother'))).toBe(false);
+  });
+
   it('blocks a human character worded as a minor even with no digit in the age field', () => {
     const story = buildSampleStory();
     const characters = story.characters.map((c) =>

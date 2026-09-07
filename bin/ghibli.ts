@@ -10,6 +10,7 @@ import { composeCommand } from '../src/cli/commands/compose.js';
 import { statusCommand } from '../src/cli/commands/status.js';
 import { characterSyncCommand } from '../src/cli/commands/character.js';
 import { locationSyncCommand } from '../src/cli/commands/location.js';
+import { shareCharacterCommand } from '../src/cli/commands/share-character.js';
 import { testFlowCommand } from '../src/cli/commands/test-flow.js';
 import { testVideoCommand } from '../src/cli/commands/test-video.js';
 import { importVideoCommand } from '../src/cli/commands/import-video.js';
@@ -172,6 +173,24 @@ program
       await locationSyncCommand(locationId, options);
     } catch (err: any) {
       console.error('Location error:', err.message || err);
+      process.exit(1);
+    }
+  });
+
+program
+  .command('share-character')
+  .description(
+    'Promote an already-generated, approved character from one project into shared-characters/ — reused by copy, not Flow regeneration, in any other project'
+  )
+  .argument('<character-id>', 'Character ID as it appears in the source project\'s story.json')
+  .requiredOption('-p, --project <projectId>', 'Source project ID (must already have this character GENERATED)')
+  .option('--as <sharedId>', 'ID to save it under in shared-characters/ (default: same as <character-id>)')
+  .option('-f, --force', 'Overwrite an existing shared-characters/ entry')
+  .action(async (characterId: string, options) => {
+    try {
+      await shareCharacterCommand(characterId, options);
+    } catch (err: any) {
+      console.error('Share-character error:', err.message || err);
       process.exit(1);
     }
   });

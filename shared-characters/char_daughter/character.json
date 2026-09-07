@@ -1,0 +1,27 @@
+{
+  "id": "char_daughter",
+  "name": "Zoya",
+  "role": "Young daughter, close in age to her brother Ali, playful and sweet, very cute and beautiful",
+  "appearance": {
+    "age": "3 years old",
+    "gender": "young girl",
+    "face": "very cute round toddler face, full chubby cheeks, big round expressive dark-brown eyes, tiny button nose, sweet bright beautiful smile with visible dimples, innocent expression",
+    "hair": "dark-brown hair styled in two small neat pigtails with tiny pink ribbons",
+    "skinTone": "warm South Asian complexion",
+    "bodyType": "realistic toddler proportions, small child build",
+    "clothing": "soft dusty-rose pink Pakistani shalwar kameez with warm ivory embroidery, comfortable flat sandals",
+    "accessories": [
+      "tiny pink hair ribbons"
+    ]
+  },
+  "personality": [
+    "playful",
+    "chatty",
+    "curious",
+    "affectionate with her brother"
+  ],
+  "visualSignature": "two small pigtails with pink ribbons, dusty-rose pink shalwar kameez, bright beautiful smile with dimples",
+  "canonicalDescription": "Zoya, a very cute and beautiful 3-year-old South Asian toddler girl with a round soft face, full chubby cheeks, big dark-brown eyes, and dark-brown hair in two small pigtails with tiny pink ribbons, wearing a dusty-rose pink shalwar kameez with warm ivory embroidery.",
+  "voiceDescription": "young girl's voice, bright and chatty, playful tone",
+  "allowMinorCharacter": true
+}

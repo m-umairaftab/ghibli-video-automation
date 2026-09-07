@@ -1,0 +1,25 @@
+{
+  "id": "char_son",
+  "name": "Ali",
+  "role": "3-year-old son, playful and mischievous, very cute, close in age to his sister Zoya",
+  "appearance": {
+    "age": "3 years old",
+    "gender": "young boy",
+    "face": "very cute round toddler face, full chubby cheeks, big round expressive dark-brown eyes, tiny button nose, playful bright mischievous smile with visible dimples, innocent energetic expression",
+    "hair": "short, slightly messy dark-brown hair",
+    "skinTone": "warm South Asian complexion",
+    "bodyType": "realistic toddler proportions, small child build",
+    "clothing": "casual western outfit: mustard-yellow cotton T-shirt with a small front chest pocket, beige cotton shorts, small white sneakers",
+    "accessories": []
+  },
+  "personality": [
+    "playful",
+    "mischievous",
+    "energetic",
+    "affectionate"
+  ],
+  "visualSignature": "messy dark-brown hair, mustard-yellow pocket T-shirt with beige shorts, chubby cheeks, mischievous smile",
+  "canonicalDescription": "Ali, a very cute and cheerful 3-year-old South Asian toddler boy with a round soft face, full chubby cheeks, big dark-brown eyes, and short messy dark-brown hair, wearing a mustard-yellow T-shirt with a front pocket, beige shorts, and small white sneakers.",
+  "voiceDescription": "young boy's voice, bright and energetic, playful tone",
+  "allowMinorCharacter": true
+}
