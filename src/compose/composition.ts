@@ -34,6 +34,18 @@ export interface DialogueLine {
   voice?: string;
 }
 
+/** One resolved `Scene.sfx` entry — a real audio file already found + hashed by the caller (FilmComposer), since planComposition itself touches no filesystem. */
+export interface SfxCue {
+  sceneNumber: number;
+  path: string;
+  sha256: string;
+  offsetSeconds: number;
+  gainDb: number;
+}
+
+/** `Scene.sfx[]` resolved to an on-disk, hashed file by the caller — or a `{ missing }` marker, mirroring `ResolvedMusic`'s shape for a single file. */
+export type ResolvedSceneSfx = { path: string; sha256: string; offsetSeconds: number; gainDb: number } | { missing: string; offsetSeconds: number; gainDb: number };
+
 export interface ResolvedMusic {
   path: string;
   sha256: string;
@@ -46,6 +58,7 @@ export interface CompositionPlan {
   resolved: ResolvedComposeConfig;
   clips: ClipPlan[];
   dialogue: DialogueLine[];
+  sfx: SfxCue[];
   music?: ResolvedMusic;
   compositionHash: string;
   expectedDurationSeconds: number;
@@ -104,6 +117,7 @@ export function computeCompositionHash(input: {
   clips: Pick<ClipPlan, 'sceneNumber' | 'videoSha256' | 'durationSeconds'>[];
   resolved: ResolvedComposeConfig;
   dialogue: DialogueLine[];
+  sfx: SfxCue[];
   music?: ResolvedMusic;
 }): string {
   return hashObject({
@@ -122,6 +136,9 @@ export function computeCompositionHash(input: {
         voice: d.voice ?? null,
       }))
       .sort((a, b) => a.sceneNumber - b.sceneNumber),
+    sfx: input.sfx
+      .map((s) => ({ sceneNumber: s.sceneNumber, sha256: s.sha256, offsetSeconds: s.offsetSeconds, gainDb: s.gainDb }))
+      .sort((a, b) => a.sceneNumber - b.sceneNumber || a.sha256.localeCompare(b.sha256)),
     music: input.music
       ? { sha256: input.music.sha256, gainDb: input.music.gainDb, duck: input.music.duck, fadeSeconds: input.music.fadeSeconds }
       : null,
@@ -135,6 +152,8 @@ export interface PlanCompositionInput {
   finalFileExists: boolean;
   /** Resolved music bed, or `{ missing }` with the path that could not be found. */
   music?: ResolvedMusic | { missing: string };
+  /** Each scene's `sfx[]` resolved to on-disk files (or `{ missing }` markers) by the caller, keyed by scene number. */
+  sfx?: Map<number, ResolvedSceneSfx[]>;
   /** Whether macOS `say` is callable (composer checks). Gates `dialogue: tts`. */
   ttsAvailable: boolean;
 }
@@ -203,6 +222,24 @@ export function planComposition(input: PlanCompositionInput): CompositionPlan {
     }
   }
 
+  // Sfx — each scene's own `sfx[]`, already resolved to on-disk hashed files by
+  // the caller (FilmComposer), or a `{ missing }` marker for a bad path.
+  const sfx: SfxCue[] = [];
+  const sfxByScene = new Map<number, { path: string; offsetSeconds: number; gainDb: number }[]>();
+  for (const scene of orderedScenes) {
+    const entries = input.sfx?.get(scene.sceneNumber) ?? [];
+    const resolvedForClip: { path: string; offsetSeconds: number; gainDb: number }[] = [];
+    for (const e of entries) {
+      if ('missing' in e) {
+        blockers.push(`Scene ${scene.sceneNumber}'s sfx file not found: ${e.missing} (story.json scene.sfx[].path).`);
+        continue;
+      }
+      sfx.push({ sceneNumber: scene.sceneNumber, path: e.path, sha256: e.sha256, offsetSeconds: e.offsetSeconds, gainDb: e.gainDb });
+      resolvedForClip.push({ path: e.path, offsetSeconds: e.offsetSeconds, gainDb: e.gainDb });
+    }
+    sfxByScene.set(scene.sceneNumber, resolvedForClip);
+  }
+
   const firstProbe = probes.get(orderedScenes[0]?.sceneNumber);
   const resolved = resolveComposeConfig(
     story,
@@ -221,11 +258,12 @@ export function planComposition(input: PlanCompositionInput): CompositionPlan {
         durationSeconds: probe.durationSeconds,
         hasAudio: probe.hasAudio,
         dialogue: [],
+        sfx: sfxByScene.get(scene.sceneNumber) ?? [],
       };
     })
     .filter((c): c is ClipPlan => c !== undefined);
 
-  const compositionHash = computeCompositionHash({ clips, resolved, dialogue, music });
+  const compositionHash = computeCompositionHash({ clips, resolved, dialogue, sfx, music });
   const expectedDurationSeconds = clips.length ? expectedFilmDurationSeconds(clips, resolved) : 0;
 
   const recordedMatches =
@@ -235,6 +273,7 @@ export function planComposition(input: PlanCompositionInput): CompositionPlan {
     resolved,
     clips,
     dialogue,
+    sfx,
     music,
     compositionHash,
     expectedDurationSeconds,

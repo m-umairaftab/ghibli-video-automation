@@ -87,6 +87,7 @@ function baseScene(overrides: Partial<Scene> & Pick<Scene, 'sceneNumber' | 'loca
     dialogue: [],
     asmr: [],
     isAerial: false,
+    sfx: [],
     ...overrides,
   };
 }

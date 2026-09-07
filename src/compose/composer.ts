@@ -11,7 +11,7 @@ import { ProjectStore } from '../storage/project-store.js';
 import { ProjectStateManager } from '../pipeline/project-state.js';
 import { Story } from '../core/types.js';
 import { buildComposeFfmpegArgs, ComposeClipInput, ComposeMusicInput } from './filtergraph.js';
-import { planComposition, CompositionPlan, SceneProbe, ResolvedMusic, ClipPlan } from './composition.js';
+import { planComposition, CompositionPlan, SceneProbe, ResolvedMusic, ResolvedSceneSfx, ClipPlan } from './composition.js';
 import { ffmpegAvailable, probeMedia, runFfmpeg, sha256File, measureLoudness } from './ffmpeg-runner.js';
 import { ttsAvailable, synthesizeSpeech } from './tts.js';
 
@@ -84,6 +84,25 @@ export class FilmComposer {
     return { path: m.path, sha256: sha256File(abs), gainDb: m.gainDb, duck: m.duck, fadeSeconds: m.fadeSeconds };
   }
 
+  /** Resolve every scene's `sfx[]` to on-disk, hashed files — or a `{ missing }` marker per bad path. */
+  private resolveSfx(story: Story, projDir: string): Map<number, ResolvedSceneSfx[]> {
+    const bySceneMap = new Map<number, ResolvedSceneSfx[]>();
+    for (const scene of story.scenes) {
+      if (scene.sfx.length === 0) continue;
+      bySceneMap.set(
+        scene.sceneNumber,
+        scene.sfx.map((s): ResolvedSceneSfx => {
+          const abs = path.resolve(projDir, s.path);
+          if (!fs.existsSync(abs) || fs.statSync(abs).size === 0) {
+            return { missing: s.path, offsetSeconds: s.timestampOffsetSeconds, gainDb: s.gainDb };
+          }
+          return { path: s.path, sha256: sha256File(abs), offsetSeconds: s.timestampOffsetSeconds, gainDb: s.gainDb };
+        })
+      );
+    }
+    return bySceneMap;
+  }
+
   private plan(story: Story, projDir: string): { plan: CompositionPlan; probes: Map<number, SceneProbe> } {
     const state = new ProjectStateManager(projDir).initOrLoad(this.projectId);
     const probes = this.probeScenes(story);
@@ -94,6 +113,7 @@ export class FilmComposer {
       probes,
       finalFileExists: fs.existsSync(finalAbsPath),
       music: this.resolveMusic(story, projDir),
+      sfx: this.resolveSfx(story, projDir),
       ttsAvailable: ttsAvailable(),
     });
     return { plan, probes };
@@ -208,6 +228,7 @@ export class FilmComposer {
       hasAudio: c.hasAudio,
       loudness: c.loudness,
       dialogue: c.dialogue,
+      sfx: c.sfx,
     }));
     const music: ComposeMusicInput | undefined = plan.music
       ? { path: plan.music.path, gainDb: plan.music.gainDb, duck: plan.music.duck, fadeSeconds: plan.music.fadeSeconds }

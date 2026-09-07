@@ -107,6 +107,21 @@ describe.skipIf(!HAVE_FFMPEG)('FilmComposer — real FFmpeg assembly', () => {
     writeStory();
   }, 20_000);
 
+  it('a missing scene sfx file is a blocker (no ffmpeg run)', async () => {
+    const story: any = buildSampleStory({ id: PROJECT_ID });
+    story.scenes[1].sfx = [{ path: 'assets/nope-sfx.m4a', timestampOffsetSeconds: 0, gainDb: 0 }];
+    story.config.compose = { audioTwoPass: false, transitionSeconds: 0.4 };
+    fs.writeFileSync(path.join(projDir(), 'story.json'), JSON.stringify(story, null, 2));
+    patchState((s) => (s.scenes['2'].planHash = computeSceneHash(story.scenes[1])));
+
+    const res = await composer().compose();
+    expect(res.success).toBe(false);
+    expect(res.blockers?.some((b) => /Scene 2's sfx file not found/.test(b))).toBe(true);
+
+    patchState((s) => (s.scenes['2'].planHash = computeSceneHash(buildSampleStory({ id: PROJECT_ID }).scenes[1])));
+    writeStory();
+  }, 20_000);
+
   it('blocks when a scene is not COMPLETED (no ffmpeg run)', async () => {
     patchState((s) => (s.scenes['2'].status = 'FAILED'));
     const res = await composer().compose();
@@ -145,6 +160,26 @@ describe.skipIf(!HAVE_FFMPEG)('FilmComposer — real FFmpeg assembly', () => {
     expect(res.success).toBe(true);
     expect(res.plan?.clips.every((cl) => !cl.hasAudio || cl.loudness !== undefined)).toBe(true);
     expect(probeMedia(film())!.hasAudio).toBe(true);
+    writeStory();
+  }, 60_000);
+
+  it('mixes a scene sfx cue into that scene\'s audio', async () => {
+    makeTone(path.join(projDir(), 'assets', 'sfx.m4a'));
+    const story: any = buildSampleStory({ id: PROJECT_ID });
+    story.scenes[1].sfx = [{ path: 'assets/sfx.m4a', timestampOffsetSeconds: 0.2, gainDb: -6 }];
+    story.config.compose = { audioTwoPass: false, transitionSeconds: 0.4 };
+    fs.writeFileSync(path.join(projDir(), 'story.json'), JSON.stringify(story, null, 2));
+    patchState((s) => (s.scenes['2'].planHash = computeSceneHash(story.scenes[1])));
+
+    const c = composer();
+    expect(c.planCompose().plan.sfx).toEqual([
+      expect.objectContaining({ sceneNumber: 2, path: 'assets/sfx.m4a', offsetSeconds: 0.2, gainDb: -6 }),
+    ]);
+    const res = await c.compose({ force: true });
+    expect(res.success).toBe(true);
+    expect(probeMedia(film())!.hasAudio).toBe(true);
+
+    patchState((s) => (s.scenes['2'].planHash = computeSceneHash(buildSampleStory({ id: PROJECT_ID }).scenes[1])));
     writeStory();
   }, 60_000);
 

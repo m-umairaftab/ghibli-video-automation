@@ -9,6 +9,8 @@ import {
   ClipPlan,
   DialogueLine,
   ResolvedMusic,
+  SfxCue,
+  ResolvedSceneSfx,
 } from '../src/compose/composition.js';
 import { ResolvedComposeConfig } from '../src/compose/filtergraph.js';
 import { PROJECT_STATE_SCHEMA_VERSION, ProjectState } from '../src/pipeline/project-state.js';
@@ -68,6 +70,7 @@ function plan(over: Partial<PlanCompositionInput> & { story?: Story } = {}) {
     probes: over.probes ?? probes(story),
     finalFileExists: over.finalFileExists ?? false,
     music: over.music,
+    sfx: over.sfx,
     ttsAvailable: over.ttsAvailable ?? false,
   });
 }
@@ -77,9 +80,9 @@ const RESOLVED: ResolvedComposeConfig = resolveComposeConfig(buildSampleStory(),
 function hash(
   clips: ClipPlan[],
   resolved: ResolvedComposeConfig = RESOLVED,
-  extra: { dialogue?: DialogueLine[]; music?: ResolvedMusic } = {}
+  extra: { dialogue?: DialogueLine[]; sfx?: SfxCue[]; music?: ResolvedMusic } = {}
 ) {
-  return computeCompositionHash({ clips, resolved, dialogue: extra.dialogue ?? [], music: extra.music });
+  return computeCompositionHash({ clips, resolved, dialogue: extra.dialogue ?? [], sfx: extra.sfx ?? [], music: extra.music });
 }
 
 describe('resolveComposeConfig', () => {
@@ -113,8 +116,8 @@ describe('resolveComposeConfig', () => {
 
 describe('computeCompositionHash', () => {
   const clips: ClipPlan[] = [
-    { sceneNumber: 1, path: 's1.mp4', videoSha256: 'a', durationSeconds: 10, hasAudio: true, dialogue: [] },
-    { sceneNumber: 2, path: 's2.mp4', videoSha256: 'b', durationSeconds: 10, hasAudio: true, dialogue: [] },
+    { sceneNumber: 1, path: 's1.mp4', videoSha256: 'a', durationSeconds: 10, hasAudio: true, dialogue: [], sfx: [] },
+    { sceneNumber: 2, path: 's2.mp4', videoSha256: 'b', durationSeconds: 10, hasAudio: true, dialogue: [], sfx: [] },
   ];
 
   it('is stable for identical inputs', () => {
@@ -152,6 +155,13 @@ describe('computeCompositionHash', () => {
     expect(hash(clips, RESOLVED, { music: { ...m, sha256: 'm2' } })).not.toBe(hash(clips, RESOLVED, { music: m }));
     expect(hash(clips, RESOLVED, { music: { ...m, gainDb: -18 } })).not.toBe(hash(clips, RESOLVED, { music: m }));
   });
+
+  it('changes when a scene sfx cue is added or its file/placement changes', () => {
+    const s: SfxCue = { sceneNumber: 2, path: 'sfx/thunder.wav', sha256: 'x1', offsetSeconds: 1, gainDb: -6 };
+    expect(hash(clips, RESOLVED, { sfx: [s] })).not.toBe(hash(clips));
+    expect(hash(clips, RESOLVED, { sfx: [{ ...s, sha256: 'x2' }] })).not.toBe(hash(clips, RESOLVED, { sfx: [s] }));
+    expect(hash(clips, RESOLVED, { sfx: [{ ...s, offsetSeconds: 3 }] })).not.toBe(hash(clips, RESOLVED, { sfx: [s] }));
+  });
 });
 
 describe('planComposition — blockers', () => {
@@ -184,6 +194,30 @@ describe('planComposition — blockers', () => {
 
   it('flags a missing music file', () => {
     expect(plan({ music: { missing: 'assets/theme.mp3' } }).blockers.some((b) => /Music file not found/.test(b))).toBe(true);
+  });
+
+  it('flags a missing scene sfx file', () => {
+    const sfx = new Map<number, ResolvedSceneSfx[]>([[2, [{ missing: 'sfx/thunder.wav', offsetSeconds: 0, gainDb: 0 }]]]);
+    expect(plan({ sfx }).blockers.some((b) => /Scene 2's sfx file not found/.test(b))).toBe(true);
+  });
+});
+
+describe('planComposition — sfx plan', () => {
+  it('attaches a resolved sfx cue to its scene, in both the flat list and the clip', () => {
+    const sfx = new Map<number, ResolvedSceneSfx[]>([
+      [2, [{ path: 'sfx/thunder.wav', sha256: 'x1', offsetSeconds: 1, gainDb: -6 }]],
+    ]);
+    const p = plan({ sfx });
+    expect(p.sfx).toEqual([{ sceneNumber: 2, path: 'sfx/thunder.wav', sha256: 'x1', offsetSeconds: 1, gainDb: -6 }]);
+    const clip2 = p.clips.find((c) => c.sceneNumber === 2);
+    expect(clip2?.sfx).toEqual([{ path: 'sfx/thunder.wav', offsetSeconds: 1, gainDb: -6 }]);
+    expect(p.clips.find((c) => c.sceneNumber === 1)?.sfx).toEqual([]);
+  });
+
+  it('does nothing when a scene has no sfx entries', () => {
+    const p = plan();
+    expect(p.sfx).toEqual([]);
+    expect(p.clips.every((c) => c.sfx.length === 0)).toBe(true);
   });
 });
 

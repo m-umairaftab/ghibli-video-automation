@@ -27,11 +27,23 @@ const BASE: ResolvedComposeConfig = {
 const cfg = (over: Partial<ResolvedComposeConfig> = {}): ResolvedComposeConfig => ({ ...BASE, ...over });
 
 function clips(durations: number[]): GraphClip[] {
-  return durations.map((d, i) => ({ path: `scenes/scene-0${i + 1}/video.mp4`, durationSeconds: d, hasAudio: true, dialogue: [] }));
+  return durations.map((d, i) => ({
+    path: `scenes/scene-0${i + 1}/video.mp4`,
+    durationSeconds: d,
+    hasAudio: true,
+    dialogue: [],
+    sfx: [],
+  }));
 }
 
 function composeClips(durations: number[]): ComposeClipInput[] {
-  return durations.map((d, i) => ({ path: `scenes/scene-0${i + 1}/video.mp4`, durationSeconds: d, hasAudio: true, dialogue: [] }));
+  return durations.map((d, i) => ({
+    path: `scenes/scene-0${i + 1}/video.mp4`,
+    durationSeconds: d,
+    hasAudio: true,
+    dialogue: [],
+    sfx: [],
+  }));
 }
 
 describe('crossfadeOffsets', () => {
@@ -131,8 +143,8 @@ describe('buildFilterComplex — look & audio passes', () => {
 
   it('a clip with no audio track gets matched silence so the timeline stays in sync', () => {
     const noAudio: GraphClip[] = [
-      { path: 'a.mp4', durationSeconds: 10, hasAudio: true, dialogue: [] },
-      { path: 'b.mp4', durationSeconds: 10, hasAudio: false, dialogue: [] },
+      { path: 'a.mp4', durationSeconds: 10, hasAudio: true, dialogue: [], sfx: [] },
+      { path: 'b.mp4', durationSeconds: 10, hasAudio: false, dialogue: [], sfx: [] },
     ];
     const fc = buildFilterComplex(noAudio, cfg()).filterComplex;
     expect(fc).toContain('anullsrc=r=48000:cl=stereo,atrim=0:10');
@@ -145,6 +157,7 @@ describe('buildFilterComplex — look & audio passes', () => {
         durationSeconds: 10,
         hasAudio: true,
         dialogue: [],
+        sfx: [],
         loudness: { measured_I: '-31.2', measured_TP: '-12.0', measured_LRA: '4.1', measured_thresh: '-41.3', offset: '0.7' },
       },
     ];
@@ -162,12 +175,12 @@ describe('buildFilterComplex — look & audio passes', () => {
 describe('buildFilterComplex — dialogue overlay', () => {
   it('mixes a scene\'s dialogue in at its offset before the join', () => {
     const withDlg: GraphClip[] = [
-      { path: 's1.mp4', durationSeconds: 10, hasAudio: true, dialogue: [] },
-      { path: 's2.mp4', durationSeconds: 10, hasAudio: true, dialogue: [{ inputIndex: 2, offsetSeconds: 3, gainDb: 2 }] },
+      { path: 's1.mp4', durationSeconds: 10, hasAudio: true, dialogue: [], sfx: [] },
+      { path: 's2.mp4', durationSeconds: 10, hasAudio: true, dialogue: [{ inputIndex: 2, offsetSeconds: 3, gainDb: 2 }], sfx: [] },
     ];
     const fc = buildFilterComplex(withDlg, cfg()).filterComplex;
     expect(fc).toContain('[2:a]aresample=48000,adelay=3000:all=1,volume=2dB');
-    expect(fc).toContain('[a1_s][a1_d0]amix=inputs=2:duration=first:normalize=0[a1]');
+    expect(fc).toContain('[a1_s][a1_x0]amix=inputs=2:duration=first:normalize=0[a1]');
   });
 
   it('mixes several dialogue lines into the same clip (multiple characters speaking in one scene)', () => {
@@ -180,19 +193,45 @@ describe('buildFilterComplex — dialogue overlay', () => {
           { inputIndex: 1, offsetSeconds: 1, gainDb: 2 },
           { inputIndex: 2, offsetSeconds: 4, gainDb: 2 },
         ],
+        sfx: [],
       },
     ];
     const fc = buildFilterComplex(withTwo, cfg()).filterComplex;
     expect(fc).toContain('[1:a]aresample=48000,adelay=1000:all=1,volume=2dB');
     expect(fc).toContain('[2:a]aresample=48000,adelay=4000:all=1,volume=2dB');
-    expect(fc).toContain('[a0_s][a0_d0][a0_d1]amix=inputs=3:duration=first:normalize=0[a0]');
+    expect(fc).toContain('[a0_s][a0_x0][a0_x1]amix=inputs=3:duration=first:normalize=0[a0]');
   });
 
   it('a scene with no dialogue keeps its plain [aN] label', () => {
     const fc = buildFilterComplex(clips([10, 10]), cfg()).filterComplex;
-    expect(fc).not.toContain('_d');
+    expect(fc).not.toContain('_x');
     expect(fc).toContain('[a0]');
     expect(fc).toContain('[a1]');
+  });
+});
+
+describe('buildFilterComplex — sfx overlay', () => {
+  it('mixes a scene\'s sfx cue in at its offset before the join, same as dialogue', () => {
+    const withSfx: GraphClip[] = [
+      { path: 's1.mp4', durationSeconds: 10, hasAudio: true, dialogue: [], sfx: [{ inputIndex: 2, offsetSeconds: 4, gainDb: -6 }] },
+    ];
+    const fc = buildFilterComplex(withSfx, cfg()).filterComplex;
+    expect(fc).toContain('[2:a]aresample=48000,adelay=4000:all=1,volume=-6dB');
+    expect(fc).toContain('[a0_s][a0_x0]amix=inputs=2:duration=first:normalize=0[a0]');
+  });
+
+  it('mixes dialogue and sfx into the same clip through one amix pass', () => {
+    const combined: GraphClip[] = [
+      {
+        path: 's1.mp4',
+        durationSeconds: 10,
+        hasAudio: true,
+        dialogue: [{ inputIndex: 1, offsetSeconds: 1, gainDb: 2 }],
+        sfx: [{ inputIndex: 2, offsetSeconds: 5, gainDb: -8 }],
+      },
+    ];
+    const fc = buildFilterComplex(combined, cfg()).filterComplex;
+    expect(fc).toContain('[a0_s][a0_x0][a0_x1]amix=inputs=3:duration=first:normalize=0[a0]');
   });
 });
 

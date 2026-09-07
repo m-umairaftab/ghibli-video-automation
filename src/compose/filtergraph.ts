@@ -36,6 +36,8 @@ export interface GraphClip {
   loudness?: LoudnessMeasurement;
   /** This scene's synthesised dialogue lines (local `say` fallback only) — usually empty, since Flow-voiced dialogue is already inside the clip's own audio. */
   dialogue: GraphDialogue[];
+  /** This scene's one-off sfx/music cues (Scene.sfx) — real audio files, never synthesised. Same shape and mixing mechanism as `dialogue`. */
+  sfx: GraphDialogue[];
 }
 
 export interface GraphMusic {
@@ -57,6 +59,7 @@ export interface ComposeClipInput {
   hasAudio: boolean;
   loudness?: LoudnessMeasurement;
   dialogue: { path: string; offsetSeconds: number; gainDb: number }[];
+  sfx: { path: string; offsetSeconds: number; gainDb: number }[];
 }
 
 export interface ComposeMusicInput {
@@ -143,30 +146,38 @@ function videoPreprocess(order: number, cfg: ResolvedComposeConfig): string {
   );
 }
 
-/** Returns the graph lines for one clip's audio, ending on the label `[a${order}]`. */
+/**
+ * Returns the graph lines for one clip's audio, ending on the label
+ * `[a${order}]`. Dialogue (synthesised speech) and sfx (real audio files —
+ * a sound effect or a scene-specific music cue) are structurally identical
+ * extra layers at this point — both just an input index + a delay + a gain
+ * — so they're combined into one `amix` pass rather than two.
+ */
 function audioPreprocessLines(clip: GraphClip, order: number, cfg: ResolvedComposeConfig): string[] {
   const lines: string[] = [];
   const sceneChain = clip.hasAudio
     ? `[${order}:a]aresample=${AUDIO_RATE}${loudnormFilter(cfg, clip.loudness)},${AFMT}`
     : `anullsrc=r=${AUDIO_RATE}:cl=stereo,atrim=0:${num(clip.durationSeconds)},asetpts=PTS-STARTPTS,${AFMT}`;
 
-  if (clip.dialogue.length === 0) {
+  const extraLayers = [...clip.dialogue, ...clip.sfx];
+
+  if (extraLayers.length === 0) {
     lines.push(`${sceneChain}[a${order}]`);
     return lines;
   }
 
   lines.push(`${sceneChain}[a${order}_s]`);
-  const dialogueLabels: string[] = [`[a${order}_s]`];
-  clip.dialogue.forEach((d, di) => {
+  const layerLabels: string[] = [`[a${order}_s]`];
+  extraLayers.forEach((d, di) => {
     const ms = Math.max(0, Math.round(d.offsetSeconds * 1000));
-    const label = `a${order}_d${di}`;
+    const label = `a${order}_x${di}`;
     lines.push(
       `[${d.inputIndex}:a]aresample=${AUDIO_RATE},adelay=${ms}:all=1,volume=${num(d.gainDb)}dB,` +
         `apad=whole_dur=${num(clip.durationSeconds)},atrim=0:${num(clip.durationSeconds)},${AFMT}[${label}]`
     );
-    dialogueLabels.push(`[${label}]`);
+    layerLabels.push(`[${label}]`);
   });
-  lines.push(`${dialogueLabels.join('')}amix=inputs=${dialogueLabels.length}:duration=first:normalize=0[a${order}]`);
+  lines.push(`${layerLabels.join('')}amix=inputs=${layerLabels.length}:duration=first:normalize=0[a${order}]`);
   return lines;
 }
 
@@ -280,7 +291,8 @@ export function buildFilterComplex(clips: GraphClip[], cfg: ResolvedComposeConfi
 /**
  * The full argv after the `ffmpeg` executable. Deterministic given the inputs.
  * Assigns `-i` indices in a fixed order: scene clips, then each scene's
- * dialogue file (in scene order), then the music file.
+ * dialogue file (in scene order), then each scene's sfx file (in scene
+ * order), then the music file.
  */
 export function buildComposeFfmpegArgs(
   clips: ComposeClipInput[],
@@ -296,12 +308,20 @@ export function buildComposeFfmpegArgs(
     hasAudio: c.hasAudio,
     loudness: c.loudness,
     dialogue: [],
+    sfx: [],
   }));
 
   clips.forEach((c, i) => {
     for (const d of c.dialogue) {
       inputs.push(d.path);
       graphClips[i].dialogue.push({ inputIndex: inputs.length - 1, offsetSeconds: d.offsetSeconds, gainDb: d.gainDb });
+    }
+  });
+
+  clips.forEach((c, i) => {
+    for (const s of c.sfx) {
+      inputs.push(s.path);
+      graphClips[i].sfx.push({ inputIndex: inputs.length - 1, offsetSeconds: s.offsetSeconds, gainDb: s.gainDb });
     }
   });
 

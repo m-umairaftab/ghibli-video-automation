@@ -102,6 +102,19 @@ export const DialogueSchema = z.object({
 export type Dialogue = z.infer<typeof DialogueSchema>;
 
 /**
+ * One-off audio layered into a single scene at compose time — a sound
+ * effect or a scene-specific music cue, as opposed to the one continuous
+ * `story.config.compose.music` bed under the whole film. See
+ * `Scene.sfx`'s own doc comment for the full explanation.
+ */
+export const SceneSfxSchema = z.object({
+  path: z.string().min(1, 'sfx path required'),
+  timestampOffsetSeconds: z.number().nonnegative().default(0),
+  gainDb: z.number().min(-30).max(12).default(0),
+});
+export type SceneSfx = z.infer<typeof SceneSfxSchema>;
+
+/**
  * The scene-to-scene continuity chain. `previousSceneEnding` is omitted for the
  * first scene; `nextSceneTransition` is omitted for the last. Everything else
  * must be authored so a scene never reads as an isolated, disconnected shot.
@@ -176,6 +189,18 @@ export const SceneSchema = z.object({
   dialogue: z.array(DialogueSchema).default([]),
   asmr: z.array(z.string()).default([]),
   isAerial: z.boolean().default(false),
+  /**
+   * Optional one-off audio layered into just THIS scene during compose — a
+   * sound effect (a door creak, a phone ring) or a scene-specific music cue
+   * (a comedic sting, a dramatic swell), as opposed to `story.config.compose.music`,
+   * which is one continuous bed under the whole film. Each entry is a real
+   * audio file the author supplies (`path`, relative to the project dir) —
+   * never synthesised, unlike `dialogue`. Mixed in at `timestampOffsetSeconds`
+   * into that scene's clip, same mechanism as the local dialogue TTS fallback
+   * (delay + gain + amix). A missing file is a compose blocker, same as a
+   * missing `compose.music.path`.
+   */
+  sfx: z.array(SceneSfxSchema).default([]),
 });
 export type Scene = z.infer<typeof SceneSchema>;
 
