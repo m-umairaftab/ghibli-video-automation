@@ -64,8 +64,11 @@ export class FlowImageGenerator {
     // 1. Dismiss any welcome / onboarding modal if present
     await this.dismissWelcomeModals(page);
 
-    // 2. Check if redirected to Google OAuth Sign-in
-    if (await FlowClient.isAuthPage(page)) {
+    // 2. Check if redirected to Google OAuth Sign-in. isAuthPage() alone has
+    //    previously false-positived on a genuinely logged-in dashboard
+    //    (confirmed again live 2026-09-08 — see FlowClient.isGenuinelyOnAuthPage),
+    //    so give it a moment to settle and prefer real dashboard evidence.
+    if (await FlowClient.isGenuinelyOnAuthPage(page)) {
       console.log(chalk.yellow('⚠️ Redirected to Google Sign-in for Flow workspace.'));
       await HumanInteraction.waitForUserConfirmation(
         'Google sign-in required to access Google Flow.\nPlease log into your Google account in the opened browser window and wait until you are redirected back to the Flow landing page.'
@@ -85,16 +88,55 @@ export class FlowImageGenerator {
       }
     }
 
+    // 3.5. A Google account that has never used Flow before lands on the public
+    //    marketing/overview page (labs.google/fx/tools/flow) instead of the
+    //    authenticated app dashboard — confirmed live 2026-09-08 on a brand-new
+    //    account via an error screenshot: the page shows a "Create with Google
+    //    Flow" CTA, not "New project", and the dashboard only appears after
+    //    that CTA is clicked. FLOW_SELECTORS.landing.createWithFlowButton
+    //    already existed for exactly this but was never actually wired up
+    //    anywhere, so this branch silently fell through to the "New project"
+    //    poll below and timed out. An account that has used Flow before
+    //    apparently skips straight to the dashboard, which is why this wasn't
+    //    caught earlier.
+    let onCreateFlowLanding = false;
+    for (const selector of FLOW_SELECTORS.landing.createWithFlowButton) {
+      if (await page.locator(selector).first().isVisible().catch(() => false)) {
+        onCreateFlowLanding = true;
+        break;
+      }
+    }
+    if (onCreateFlowLanding) {
+      console.log(chalk.cyan('👉 On the Flow marketing page — clicking "Create with Google Flow" to enter the app...'));
+      for (const selector of FLOW_SELECTORS.landing.createWithFlowButton) {
+        const btn = page.locator(selector).first();
+        if (await btn.isVisible().catch(() => false)) {
+          await btn.click().catch(() => {});
+          break;
+        }
+      }
+      await page.waitForLoadState('domcontentloaded').catch(() => {});
+      await page.waitForTimeout(2500);
+      await this.dismissWelcomeModals(page);
+    }
+
     // 4. On the Flow landing/projects page, open a fresh project. The app is a
     //    heavy SPA — a single early visibility check misses the button while it
     //    is still hydrating, so poll for it (this was the "Could not locate Flow
     //    prompt input" failure: the check ran before "New project" rendered, the
     //    code fell through, and generateImage then looked for a prompt box that
-    //    only exists *inside* a project).
+    //    only exists *inside* a project). Confirmed live 2026-09-08 on a brand-new
+    //    Google account: the real button (a <button class="new-project-button">
+    //    with a "add" icon-ligature text node ahead of "New project") matches
+    //    this selector fine and WAS visible on screen the instant the old 30s
+    //    deadline fired (caught via error screenshot) — a cold first-time
+    //    account's projects-page hydration, plus the extra "Create with Google
+    //    Flow" hop above, can genuinely take longer than 30s, so this was a
+    //    timing race rather than a stale selector. Widened to 60s.
     const newProjectSelector =
       'button:has-text("New project"), button:has-text("New Project"), button:has-text("Create new"), button:has-text("New flow"), [role="button"]:has-text("New project")';
     let newProjectBtn: Locator | null = null;
-    const deadline = Date.now() + 30000;
+    const deadline = Date.now() + 60000;
     while (Date.now() < deadline) {
       await this.dismissWelcomeModals(page);
       const candidate = page.locator(newProjectSelector).first();

@@ -146,12 +146,42 @@ export class FlowClient {
   }
 
   /**
+   * Whether the Flow projects dashboard is actually visible and usable (a
+   * "New project" button or an existing project card) — real positive
+   * evidence of being logged in, as opposed to isAuthPage()'s indirect
+   * signals. See isGenuinelyOnAuthPage below for why this exists.
+   */
+  public static async isDashboardReady(page: Page): Promise<boolean> {
+    const dashboardSelector = [...FLOW_SELECTORS.landing.newProjectButton, ...FLOW_SELECTORS.landing.existingProjectCard].join(', ');
+    return page.locator(dashboardSelector).first().isVisible().catch(() => false);
+  }
+
+  /**
+   * isAuthPage() has previously false-positived on a genuinely logged-in
+   * flow.google.com dashboard (CLAUDE.md, 2026-09-07 `family-cast`; root
+   * cause never isolated — likely a transient mid-OAuth-redirect read of the
+   * URL/title). Confirmed again live 2026-09-08 on a brand-new account: a
+   * script-visible "Redirected to Google Sign-in" fired at the exact moment
+   * the user's own screenshot of that same window showed a normal, working
+   * dashboard. Rather than guess which of isAuthPage's three checks misfires,
+   * give the page a moment to settle past any transient redirect and prefer
+   * real positive dashboard evidence over the absence of an auth wall.
+   * Returns true if a genuine sign-in wall is still there after settling.
+   */
+  public static async isGenuinelyOnAuthPage(page: Page): Promise<boolean> {
+    if (!(await FlowClient.isAuthPage(page))) return false;
+    await page.waitForTimeout(1500);
+    if (await FlowClient.isDashboardReady(page)) return false;
+    return FlowClient.isAuthPage(page);
+  }
+
+  /**
    * Validates if the user is authenticated in the persistent session.
    */
   public async ensureAuthenticated(page: Page): Promise<void> {
     console.log(chalk.yellow('⏳ Checking Google account authentication status...'));
 
-    if (await FlowClient.isAuthPage(page)) {
+    if (await FlowClient.isGenuinelyOnAuthPage(page)) {
       const windowLabel = this.browserManager.getEngine() === 'safari' ? 'Safari-engine (WebKit)' : 'Chrome';
       await HumanInteraction.waitForUserConfirmation(
         `Google sign-in required to continue.\nPlease log into your Google account in the opened ${windowLabel} window, complete 2FA if prompted, and wait for the Flow workspace to load.`
