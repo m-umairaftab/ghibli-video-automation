@@ -88,6 +88,14 @@ export const ProjectStateSchema = z.object({
   scenes: z.record(z.string(), SceneStateSchema).default({}),
   /** Optional so every pre-compose pipeline-state.json still parses unchanged. */
   final: FinalVideoStateSchema.optional(),
+  /**
+   * Per-scene final-video state for `story.config.compose.mode: 'per-scene'`
+   * projects — keyed by `String(sceneNumber)`, same shape/meaning as `final`
+   * but one independent slot per scene (`final/scene-<NN>.mp4`) instead of
+   * one shared slot for a single joined film. Unused (stays `{}`) for a
+   * `'joined'`-mode project.
+   */
+  sceneFinal: z.record(z.string(), FinalVideoStateSchema).default({}),
 });
 export type ProjectState = z.infer<typeof ProjectStateSchema>;
 
@@ -145,6 +153,7 @@ export class ProjectStateManager {
       characters: {},
       locations: {},
       scenes: {},
+      sceneFinal: {},
     };
     this.save(state);
     return state;
@@ -207,6 +216,16 @@ export class ProjectStateManager {
     const current = this.load();
     const existing: FinalVideoState = current.final || { status: 'PENDING' };
     current.final = { ...existing, ...update };
+    this.save(current);
+    return current;
+  }
+
+  /** Same as `updateFinal`, but for one scene's slot in `sceneFinal` (`mode: 'per-scene'` projects). */
+  public updateSceneFinal(sceneNumber: number, update: Partial<FinalVideoState>): ProjectState {
+    const current = this.load();
+    const key = String(sceneNumber);
+    const existing: FinalVideoState = current.sceneFinal[key] || { status: 'PENDING' };
+    current.sceneFinal[key] = { ...existing, ...update };
     this.save(current);
     return current;
   }

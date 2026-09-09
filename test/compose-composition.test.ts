@@ -27,6 +27,7 @@ function baseState(story = buildSampleStory(), over: Partial<ProjectState> = {})
     characters: {},
     locations: {},
     scenes: {},
+    sceneFinal: {},
     ...over,
   };
   for (const c of story.characters) state.characters[c.id] = { status: 'GENERATED', definitionHash: computeCharacterHash(c) };

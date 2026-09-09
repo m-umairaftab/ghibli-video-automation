@@ -1131,6 +1131,44 @@ full multi-scene weekly story, and drawing on the same shared family cast.
 "short" — everything else (content-safety lint, the transition-chain
 authoring discipline, aspect ratio, etc.) applies identically.
 
+#### A recurring anthology project (e.g. one joke per day, forever)
+
+Same principle taken further: **one persistent project whose `scenes[]`
+array grows by one scene per new short, indefinitely** (e.g. `projects/jokes/`
+— joke N = scene N), rather than a new `init`'d project per short. Still no
+new schema — `references --only <id>`/`scenes --only <n>`/`compile` already
+only touch what's new or changed (see "New production vs. editing an
+existing one" in Workflow below), so appending scene N+1 later never
+re-touches scenes 1..N. Each scene is a self-contained bit (its own setup /
+punchline / reaction), not a chapter of a continuous film — `transition.*`
+is still fully authored (schema requires it) but describes only that one
+scene's own internal beats, not a handoff to a sibling short; this is a
+deliberate, documented exception to the usual "scenes read as one continuous
+film" authoring rule.
+
+**This is why `story.config.compose.mode: 'per-scene'` exists** (added
+2026-09-09, see "Final video composition" below) — the default `'joined'`
+compose behavior would crossfade every scene in the project into one
+ever-growing `final/film.mp4`, which is wrong for an anthology: adding
+joke #6 must never re-touch or re-join joke #1's already-posted video. In
+`'per-scene'` mode each scene composes independently to its own
+`final/scene-<NN>.mp4`, and (like every other part of this pipeline) is
+idempotent per scene — re-running `compose` after adding a new scene only
+builds the new one.
+
+A punchline's reaction beat (the second character's shock/laugh) should be
+**purely visual** (`motionPrompt`/`continuity.characterState`), not a spoken
+dialogue line — macOS `say` (the only local TTS engine `compose.dialogue:
+'tts'` can use) can't voice a convincing laugh, and Flow's own native
+dialogue voicing is for spoken lines, not non-verbal reactions.
+
+A location a recurring anthology needs that isn't in `shared-locations/` yet
+(e.g. a kitchen, for the family house) is authored fresh in the anthology
+project the same way any new shared location is, then promoted with
+`pnpm ghibli share-location` once approved — see "Populating the house"
+below for the precedent and its "empty, no people" framing lesson, which
+applies to any new interior room the same way.
+
 ### Populating the house
 
 **Populated 2026-09-07, same day as the family cast.** Generated in the
@@ -1294,20 +1332,51 @@ each time a scene is written.
 
 ## Final video composition (`pnpm ghibli compose`)
 
-`src/compose/` assembles the per-scene `video.mp4` clips into one
-`projects/<id>/final/film.mp4`. It is **100% local FFmpeg** — no browser, no
-Google Flow, **no generation credits**. It does not generate or regenerate any
-scene; it only joins what `scenes`/`run` already produced.
+`src/compose/` assembles the per-scene `video.mp4` clips into a final video.
+It is **100% local FFmpeg** — no browser, no Google Flow, **no generation
+credits**. It does not generate or regenerate any scene; it only joins/wraps
+what `scenes`/`run` already produced.
 
 `run` invokes it as a final phase after the browser closes (skippable with
 `--skip-compose`); the compose phase there is non-fatal on a missing FFmpeg or
 unmet blockers (scenes already succeeded — only a genuine FFmpeg error exits
 non-zero). `pnpm ghibli compose` runs the same phase standalone.
 
+- **`story.config.compose.mode` (added 2026-09-09) picks the output shape**:
+  - **`joined`** (default, the original and only behavior before this date):
+    every scene is crossfaded/cut together into one
+    `projects/<id>/final/film.mp4`. Everything below this point describes
+    this mode.
+  - **`per-scene`**: each scene composes independently to its own
+    `projects/<id>/final/scene-<NN>.mp4` — `transition`/`transitionSeconds`
+    are ignored (there is nothing to join); every other setting (grade,
+    grain, loudnorm, dialogue, sfx, music bed, limiter, head/tail fades)
+    still applies per scene exactly as below. For a recurring anthology
+    project where scenes are independent standalone shorts, not chapters of
+    one film — see "A recurring anthology project" above. State is tracked
+    per scene in `pipeline-state.json`'s `sceneFinal[String(sceneNumber)]`
+    (mirrors the single-film `final` field) via
+    `ProjectStateManager.updateSceneFinal`; `FilmComposer.planComposeScenes()`/
+    `.composeScenes()` are the per-scene counterparts of `planCompose()`/
+    `.compose()`, implemented by scoping the existing pure `planComposition()`
+    to one scene at a time (`{ ...story, scenes: [theScene] }` +
+    `{ ...state, final: state.sceneFinal[key] }`) rather than any change to
+    `composition.ts`/`filtergraph.ts` themselves — a single-clip call
+    already skips the crossfade/join filter (confirmed via the existing
+    "single clip: no join node" filtergraph test). `-o, --only
+    <sceneNumbers>` (on `compose`) restricts to specific scenes; omitted, it
+    composes every `COMPLETED` scene not already up to date, so adding
+    joke N+1 and re-running `compose` only builds the new scene — an
+    already-posted earlier scene's `final/scene-<NN>.mp4` is never rebuilt
+    or re-touched.
 - **Hard gate**: every scene must be `COMPLETED` with a probeable `video.mp4`,
   and no scene's authored content may have drifted from its recorded
   `planHash`. Any of those is a blocker (`compose` prints them and exits 1) —
-  run `compile` + `scenes` first.
+  run `compile` + `scenes` first. In `per-scene` mode this gate applies per
+  scene, not project-wide: a not-yet-generated future scene is silently
+  excluded from the default target set rather than blocking already-ready
+  scenes (an explicit `--only` naming that scene surfaces its blocker instead
+  of skipping it silently).
 - **What it does**, driven by `story.config.compose` (all optional, all
   defaulted — see `ComposeConfigSchema` / `DEFAULT_COMPOSE_CONFIG` in
   `src/core/types.ts`):

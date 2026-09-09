@@ -205,3 +205,108 @@ describe('FilmComposer — ffmpeg-independent', () => {
     expect(typeof HAVE_FFMPEG).toBe('boolean');
   });
 });
+
+const PER_SCENE_PROJECT_ID = 'compose-per-scene-proj';
+
+/**
+ * Additive: (re)writes story.json to cover `sceneCount` scenes, but only
+ * ADDS pipeline-state.json entries for scenes not already present — so
+ * calling this again with a higher count (to simulate "a new joke was
+ * added") never clobbers an earlier scene's already-recorded `sceneFinal`.
+ */
+function setupPerSceneProject(sceneCount: number): void {
+  const projDir = path.join(tmpRoot, PER_SCENE_PROJECT_ID);
+  fs.mkdirSync(projDir, { recursive: true });
+
+  const story: any = buildSampleStory({ id: PER_SCENE_PROJECT_ID });
+  story.scenes = story.scenes.slice(0, sceneCount);
+  story.config.compose = { mode: 'per-scene', audioTwoPass: false };
+  fs.writeFileSync(path.join(projDir, 'story.json'), JSON.stringify(story, null, 2));
+
+  const statePath = path.join(projDir, 'pipeline-state.json');
+  const now = new Date().toISOString();
+  const stateObj: any = fs.existsSync(statePath)
+    ? JSON.parse(fs.readFileSync(statePath, 'utf-8'))
+    : { schemaVersion: PROJECT_STATE_SCHEMA_VERSION, projectId: PER_SCENE_PROJECT_ID, createdAt: now, updatedAt: now, characters: {}, locations: {}, scenes: {}, sceneFinal: {} };
+
+  for (const sc of story.scenes) {
+    const key = String(sc.sceneNumber);
+    if (stateObj.scenes[key]) continue;
+    makeClip(path.join(projDir, 'scenes', `scene-0${sc.sceneNumber}`, 'video.mp4'));
+    stateObj.scenes[key] = {
+      sceneNumber: sc.sceneNumber,
+      status: 'COMPLETED',
+      planHash: computeSceneHash(sc),
+      attempts: 1,
+      imagePath: `scenes/scene-0${sc.sceneNumber}/image.png`,
+      videoPath: `scenes/scene-0${sc.sceneNumber}/video.mp4`,
+    };
+  }
+  fs.writeFileSync(statePath, JSON.stringify(stateObj, null, 2));
+}
+
+describe.skipIf(!HAVE_FFMPEG)('FilmComposer — per-scene mode', () => {
+  const projDir = path.join(tmpRoot, PER_SCENE_PROJECT_ID);
+  const sceneFile = (n: number) => path.join(projDir, 'final', `scene-0${n}.mp4`);
+  const composer = () => new FilmComposer({ projectId: PER_SCENE_PROJECT_ID, projectsDir: tmpRoot });
+  const state = () => JSON.parse(fs.readFileSync(path.join(projDir, 'pipeline-state.json'), 'utf-8'));
+
+  afterAll(() => {
+    if (fs.existsSync(projDir)) fs.rmSync(projDir, { recursive: true, force: true });
+  });
+
+  it('composes each COMPLETED scene to its own standalone file, no join/crossfade', async () => {
+    setupPerSceneProject(2);
+    const { results, success } = await composer().composeScenes();
+    expect(success).toBe(true);
+    expect(results.map((r) => r.sceneNumber)).toEqual([1, 2]);
+
+    for (const n of [1, 2]) {
+      const probe = probeMedia(sceneFile(n))!;
+      expect(probe.hasAudio).toBe(true);
+      // A single clip, so duration should match the source clip, not a joined/overlapped sum.
+      expect(probe.durationSeconds).toBeGreaterThan(CLIP_SECONDS - 0.5);
+      expect(probe.durationSeconds).toBeLessThan(CLIP_SECONDS + 0.5);
+    }
+
+    const s = state();
+    expect(s.sceneFinal['1'].status).toBe('COMPOSED');
+    expect(s.sceneFinal['2'].status).toBe('COMPOSED');
+  }, 30_000);
+
+  it('is idempotent per scene, and a new scene never touches an already-composed one', async () => {
+    const before1 = fs.statSync(sceneFile(1)).mtimeMs;
+    const before2 = fs.statSync(sceneFile(2)).mtimeMs;
+    const beforeHash1 = state().sceneFinal['1'].compositionHash;
+
+    // Re-run with no changes: both scenes should be skipped.
+    const again = await composer().composeScenes();
+    expect(again.results.every((r) => r.skipped)).toBe(true);
+    expect(fs.statSync(sceneFile(1)).mtimeMs).toBe(before1);
+    expect(fs.statSync(sceneFile(2)).mtimeMs).toBe(before2);
+
+    // Add a 3rd scene (a new "joke") — only it should compose.
+    setupPerSceneProject(3);
+    const { results } = await composer().composeScenes();
+    const bySceneNumber = new Map(results.map((r) => [r.sceneNumber, r]));
+    expect(bySceneNumber.get(1)?.skipped).toBe(true);
+    expect(bySceneNumber.get(2)?.skipped).toBe(true);
+    expect(bySceneNumber.get(3)?.skipped).toBeUndefined();
+    expect(bySceneNumber.get(3)?.success).toBe(true);
+    expect(fs.existsSync(sceneFile(3))).toBe(true);
+
+    expect(fs.statSync(sceneFile(1)).mtimeMs).toBe(before1);
+    expect(fs.statSync(sceneFile(2)).mtimeMs).toBe(before2);
+    expect(state().sceneFinal['1'].compositionHash).toBe(beforeHash1);
+  }, 30_000);
+
+  it('--only restricts to the named scene(s)', async () => {
+    const before3Hash = state().sceneFinal['3'].compositionHash;
+    const res = await composer().composeScenes({ only: [1], force: true });
+    expect(res.results).toHaveLength(1);
+    expect(res.results[0].sceneNumber).toBe(1);
+    expect(res.results[0].success).toBe(true);
+    // Scene 3 untouched by a --only [1] run.
+    expect(state().sceneFinal['3'].compositionHash).toBe(before3Hash);
+  }, 30_000);
+});

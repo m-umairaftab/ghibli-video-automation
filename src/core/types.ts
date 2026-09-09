@@ -215,7 +215,20 @@ export type Scene = z.infer<typeof SceneSchema>;
  */
 export const ComposeConfigSchema = z.object({
     /**
-     * How one scene hands off to the next.
+     * - `joined` (default): every scene is crossfaded/cut together into one
+     *   `final/film.mp4` — the original behavior, for a project that's one
+     *   continuous film.
+     * - `per-scene`: each scene composes independently to its own
+     *   `final/scene-<NN>.mp4` — no join/crossfade between scenes at all
+     *   (`transition`/`transitionSeconds` below are ignored in this mode).
+     *   For an anthology-style project where every scene is its own
+     *   standalone output (e.g. a recurring "daily joke" project where a new
+     *   scene is appended over time and must never re-touch an
+     *   already-posted earlier one).
+     */
+    mode: z.enum(['joined', 'per-scene']).default('joined'),
+    /**
+     * How one scene hands off to the next. Only meaningful in `mode: 'joined'`.
      * - `crossfade`: overlapping dissolve (default; suits the meditative pacing)
      * - `dip-to-black`: brief dip through black between scenes
      * - `cut`: hard cut, no overlap

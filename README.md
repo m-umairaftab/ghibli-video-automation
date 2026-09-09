@@ -44,7 +44,7 @@ repeat this if the session is ever logged out.
 | [`references`](#references) | Generate character/location reference images |
 | [`scenes`](#scenes) | Generate per-scene keyframe images + videos |
 | [`run`](#run) | Full pipeline: compile → references → scenes → compose |
-| [`compose`](#compose) | Assemble scene clips into the final film |
+| [`compose`](#compose) | Assemble scene clips into the final video(s) |
 | [`status`](#status) | Print pipeline state as a table |
 | [`projects`](#projects) | List every project with a scene/film-completion summary |
 | [`character`](#character) | Re-sync one character after editing it |
@@ -195,15 +195,26 @@ pnpm ghibli run --project sakura-village --skip-compose
 ### `compose`
 
 **Purpose:** Assembles the already-generated per-scene `video.mp4` clips
-into one final `projects/<id>/final/film.mp4` — transitions, colour grade,
-audio loudness levelling, optional dialogue/music. **100% local FFmpeg, no
-browser, no Google Flow, no credits.** Safe to run any time without asking.
+into a final video — transitions, colour grade, audio loudness levelling,
+optional dialogue/music. **100% local FFmpeg, no browser, no Google Flow, no
+credits.** Safe to run any time without asking.
+
+Behavior depends on `story.config.compose.mode`:
+- **`joined`** (default): every scene is crossfaded/cut together into one
+  `projects/<id>/final/film.mp4`.
+- **`per-scene`**: each scene composes independently to its own
+  `projects/<id>/final/scene-<NN>.mp4` — no join/crossfade between scenes.
+  For an anthology-style project where every scene is its own standalone
+  output (e.g. a recurring "daily joke" project where a new scene is
+  appended over time and an already-posted earlier scene must never be
+  re-touched). `-o, --only` is meaningful only in this mode.
 
 **Command:**
 ```bash
 pnpm ghibli compose -p, --project <projectId> \
   [-f, --force] \
-  [--dry-run]
+  [--dry-run] \
+  [-o, --only <sceneNumbers>]
 ```
 
 **Example:**
@@ -211,6 +222,8 @@ pnpm ghibli compose -p, --project <projectId> \
 pnpm ghibli compose --project sakura-village
 # Preview the ffmpeg command without running it:
 pnpm ghibli compose --project sakura-village --dry-run
+# mode: 'per-scene' project — compose only the newly-added scene:
+pnpm ghibli compose --project jokes --only 5
 ```
 
 ---

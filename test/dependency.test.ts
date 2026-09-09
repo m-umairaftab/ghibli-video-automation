@@ -12,6 +12,7 @@ function emptyState(): ProjectState {
     characters: {},
     locations: {},
     scenes: {},
+    sceneFinal: {},
   };
 }
 

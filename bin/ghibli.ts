@@ -123,7 +123,8 @@ program
   .requiredOption('-p, --project <projectId>', 'Project ID')
   .option('-f, --force', 'Rebuild even if the composition is unchanged')
   .option('--dry-run', 'Print the FFmpeg command that would run, without executing it')
-  .action(async (options: { project: string; force?: boolean; dryRun?: boolean }) => {
+  .option('-o, --only <sceneNumbers>', "Comma-separated scene numbers to restrict to (mode: 'per-scene' projects only)")
+  .action(async (options: { project: string; force?: boolean; dryRun?: boolean; only?: string }) => {
     try {
       await composeCommand(options);
     } catch (err: any) {

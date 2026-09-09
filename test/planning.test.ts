@@ -23,6 +23,7 @@ function emptyState(overrides: Partial<ProjectState> = {}): ProjectState {
     characters: {},
     locations: {},
     scenes: {},
+    sceneFinal: {},
     ...overrides,
   };
 }

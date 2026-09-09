@@ -92,10 +92,15 @@ export async function runCommand(options: RunOptions): Promise<void> {
       );
       return;
     }
-    if (!composer.planCompose().needsCompose) {
+    const composeMode = composer.getComposeMode();
+    const anyComposeNeeded =
+      composeMode === 'per-scene'
+        ? composer.planComposeScenes().scenes.some((s) => s.needsCompose)
+        : composer.planCompose().needsCompose;
+    if (!anyComposeNeeded) {
       console.log(
         chalk.bold.green(
-          '🎉 Nothing to do — every reference, scene and the final film are already up to date. Google Flow was not opened.\n'
+          '🎉 Nothing to do — every reference, scene and final video are already up to date. Google Flow was not opened.\n'
         )
       );
       return;
@@ -148,12 +153,19 @@ export async function runCommand(options: RunOptions): Promise<void> {
 }
 
 /**
- * Assemble the final film from the just-finished scene clips. Non-fatal for
- * environmental reasons (no FFmpeg) or not-ready reasons (blockers) — the
- * expensive generation already succeeded; only a genuine FFmpeg failure exits
- * non-zero.
+ * Assemble the final video(s) from the just-finished scene clips. Non-fatal
+ * for environmental reasons (no FFmpeg) or not-ready reasons (blockers) —
+ * the expensive generation already succeeded; only a genuine FFmpeg failure
+ * exits non-zero. Branches on `story.config.compose.mode`: `'joined'` (the
+ * original behavior) assembles one `final/film.mp4`; `'per-scene'` composes
+ * each scene independently to its own `final/scene-<NN>.mp4`.
  */
 async function composePhase(composer: FilmComposer): Promise<void> {
+  if (composer.getComposeMode() === 'per-scene') {
+    await composeScenesPhase(composer);
+    return;
+  }
+
   const { plan, needsCompose, ffmpegMissing } = composer.planCompose();
 
   if (ffmpegMissing) {
@@ -187,4 +199,40 @@ async function composePhase(composer: FilmComposer): Promise<void> {
   const mb = result.sizeBytes ? (result.sizeBytes / 1024 / 1024).toFixed(1) : '?';
   console.log(chalk.bold.green(`✓ Final film: ${result.outputPath}`));
   console.log(chalk.gray(`   ${result.durationSeconds?.toFixed(2)}s · ${result.width}x${result.height} · ${mb} MB`));
+}
+
+async function composeScenesPhase(composer: FilmComposer): Promise<void> {
+  const { ffmpegMissing, scenes } = composer.planComposeScenes();
+
+  if (ffmpegMissing) {
+    console.log(
+      chalk.yellow('⚠️  Skipped — ffmpeg / ffprobe not on PATH.') +
+        chalk.gray('\n   Scenes are done. Install FFmpeg (`brew install ffmpeg`), then run `pnpm ghibli compose --project <id>`.')
+    );
+    return;
+  }
+
+  const toRun = scenes.filter((s) => s.needsCompose);
+  if (toRun.length === 0) {
+    console.log(chalk.green('✓ Every scene\'s final video is already up to date.'));
+    return;
+  }
+
+  const { results } = await composer.composeScenes({ only: toRun.map((s) => s.sceneNumber) });
+  let anySucceeded = false;
+  for (const r of results) {
+    (r.warnings ?? []).forEach((w) => console.log(chalk.yellow(`⚠️  Scene ${r.sceneNumber}: ${w}`)));
+    if (!r.success) {
+      console.log(chalk.yellow(`⚠️  Scene ${r.sceneNumber} not composed: ${r.error ?? (r.blockers ?? []).join('; ')}`));
+      continue;
+    }
+    anySucceeded = true;
+    const mb = r.sizeBytes ? (r.sizeBytes / 1024 / 1024).toFixed(1) : '?';
+    console.log(chalk.bold.green(`✓ Scene ${r.sceneNumber}: ${r.outputPath}`));
+    console.log(chalk.gray(`   ${r.durationSeconds?.toFixed(2)}s · ${r.width}x${r.height} · ${mb} MB`));
+  }
+  if (!anySucceeded) {
+    console.error(chalk.bold.red('\n❌ No scene composed successfully.'));
+    process.exit(1);
+  }
 }
