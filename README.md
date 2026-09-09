@@ -28,9 +28,15 @@ open -na "Google Chrome" --args --user-data-dir="$(pwd)/.browser-profile" "https
 
 This is a plain, non-automated Chrome window (not Playwright/CDP), so it
 won't trip Google's "this browser may not be secure" block. Log into your
-Google account in that window, then close it — every `ghibli` command below
-will now reuse that same signed-in session automatically. You only need to
-repeat this if the session is ever logged out.
+Google account in that window, **then close it** — every `ghibli` command
+below will now reuse that same signed-in session automatically. You only
+need to repeat this if the session is ever logged out.
+
+If you forget to close it, any browser-touching command fails immediately
+with `Opening in existing browser session. This usually means that the
+profile is already in use by another instance of Chromium.` — Chrome won't
+let two processes share one profile directory. Just close the manual window
+and re-run the command.
 
 ---
 
