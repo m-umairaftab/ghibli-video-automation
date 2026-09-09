@@ -647,10 +647,10 @@ export class StoryCompiler {
           : `Voice: ${voiceDesc}.`;
         const delivery = d.tone || 'natural, matching the calm mood of this scene';
         return (
-          `${i + 1}. ${speaker.name.toUpperCase()} speaks aloud: "${d.text}"\n` +
+          `${i + 1}. ${speaker.name.toUpperCase()} (${speaker.visualSignature}) speaks aloud: "${d.text}"\n` +
           `   ${voiceLine}\n` +
           `   Delivery for this exact line: ${delivery}.\n` +
-          `   ${speaker.name}'s mouth, jaw, and facial expression must move naturally and visibly as these exact words are spoken, with an expression matching that delivery — this is NOT a silent shot.`
+          `   ${speaker.name} — identified by the visual description above, not by seating position — is the one speaking; do not swap which visible person says this line. ${speaker.name}'s mouth, jaw, and facial expression must move naturally and visibly as these exact words are spoken, with an expression matching that delivery — this is NOT a silent shot.`
         );
       });
       parts.push(

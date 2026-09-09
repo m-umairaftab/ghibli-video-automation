@@ -218,8 +218,8 @@ describe('StoryCompiler prompt compilation', () => {
     };
     const videoPrompt = StoryCompiler.compileVideoPrompt(scene, charRegistry);
     expect(videoPrompt).toContain('DIALOGUE');
-    expect(videoPrompt).toContain('HANA speaks aloud: "Is the tea ready, Obaasan?"');
-    expect(videoPrompt).toContain('OBAASAN EMI speaks aloud: "Almost, my dear."');
+    expect(videoPrompt).toMatch(/HANA \(.*\) speaks aloud: "Is the tea ready, Obaasan\?"/);
+    expect(videoPrompt).toMatch(/OBAASAN EMI \(.*\) speaks aloud: "Almost, my dear\."/);
     const hanaIdx = videoPrompt.indexOf('Is the tea ready');
     const grandmaIdx = videoPrompt.indexOf('Almost, my dear');
     expect(grandmaIdx).toBeGreaterThan(hanaIdx);
