@@ -202,11 +202,21 @@ export const FLOW_SELECTORS = {
     // name can attach it directly on row-click with no separate button —
     // click this if present, but voiceChip is the real success signal.
     selectVoiceButton: ['button:has-text("Select voice")'],
-    // The attached-voice chip in the composer (Material icon ligature
-    // "voice_selection") — checked after selection to confirm the voice
-    // genuinely attached, regardless of whether a "Select voice" button
-    // appeared.
-    voiceChip: ['i:text-is("voice_selection")'],
+    // The attached-voice chip in the composer — checked after selection to
+    // confirm the voice genuinely attached, regardless of whether a "Select
+    // voice" button appeared. Confirmed live 2026-09-09 (`jokes` project,
+    // zero credits — attaching to the prompt box costs nothing): the old
+    // `i:text-is("voice_selection")` selector went stale because the icon
+    // moved from an `<i>` tag to `<mat-icon class="... voice-icon ...">` —
+    // this false-negatived `attachVoiceReferences`'s confirmation check on
+    // every single call (it always logged "no chip found" and continued
+    // without the voice, even though the chip WAS genuinely there), so real
+    // generations were silently missing the pinned-voice consistency lever
+    // this whole time. `flow-audio-ingredient-chip` (a dedicated custom
+    // element wrapping the icon) is the primary match — more stable than an
+    // icon ligature/class, same "prefer the semantic element" lesson as the
+    // settings-button and attach-media-button fixes elsewhere in this file.
+    voiceChip: ['flow-audio-ingredient-chip', 'mat-icon.voice-icon', 'mat-icon:text-is("voice_selection")', 'i:text-is("voice_selection")'],
   },
 
   // Image-to-Video & Animation Actions
