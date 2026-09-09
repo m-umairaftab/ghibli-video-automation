@@ -13,6 +13,27 @@ All commands are run as `pnpm ghibli <command> ...` from the project root.
 
 ---
 
+## First-time setup: logging into Google Flow
+
+Every browser-touching command reuses one persistent Chrome profile
+(`.browser-profile` in the project root — see `-b, --browser` in each
+command below) so you only sign into Google once. Before running
+`references`, `scenes`, `run`, `character`, `location`, `test-flow`, or
+`test-video` for the first time, open that exact profile in an ordinary
+Chrome window and sign in by hand:
+
+```bash
+open -na "Google Chrome" --args --user-data-dir="$(pwd)/.browser-profile" "https://labs.google/fx/tools/flow"
+```
+
+This is a plain, non-automated Chrome window (not Playwright/CDP), so it
+won't trip Google's "this browser may not be secure" block. Log into your
+Google account in that window, then close it — every `ghibli` command below
+will now reuse that same signed-in session automatically. You only need to
+repeat this if the session is ever logged out.
+
+---
+
 ## Command index
 
 | Command | Purpose |
