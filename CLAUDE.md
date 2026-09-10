@@ -490,58 +490,32 @@ a target to hit. Size both numbers to what the actual story needs:
   number that's a genuine target for the beat, not a precise edit point to
   design around.
 
-### Story content language — Roman Urdu/Hindi (permanent, as of 2026-09-07)
+### Story content language — 3-bucket rule (updated 2026-09-10)
 
-**Every new story's narrative content is authored in Roman Urdu/Hindi (Latin
-script) — not English.** This replaces the earlier "everything in plain
-English" rule. `id` slugs are the one exception and always stay ASCII
-`snake_case` describing the role (`char_grandmother`, `loc_cottage_interior`),
-never a proper name, regardless of story language.
+The guiding principle is simple: **AI (Flow) understands English best — so everything that goes into a Flow prompt is written in English. Only dialogue spoken aloud uses real Urdu script (for correct TTS pronunciation). Human-readable-only fields use Roman Urdu.**
 
-Two buckets, split by what the field is *for* — narrative content the
-audience effectively experiences (dialogue, who a character/place is) vs.
-technical direction that only steers Flow's generation (camera, spatial
-layout, motion, safety constraints). This split exists because Flow (a
-Google model) has only ever been driven with English direction on this
-project — moving *narrative* content to Urdu/Hindi is the requested change;
-moving the technical direction fields too would be an unforced reliability
-risk with no upside, so they stay English:
+`id` slugs are always ASCII `snake_case` describing the role (e.g. `char_grandmother`, `loc_kitchen`) — never a proper name, regardless of story language.
 
-- **Roman Urdu/Hindi** (e.g. "yeh ek khoobsurat kahani hai", not "یہ ایک خوبصورت کہانی ہے" or "यह एक खूबसूरत कहानी है" — Latin letters only, same as the old English-only rule, just a different language): `title`, `theme`, `synopsis`; character `name`, `role`, `personality[]`, `visualSignature`, `canonicalDescription`, every `appearance.*` field (age, gender, face, hair, skinTone, bodyType, clothing, accessories[]); location `name`, `environment`, `architecture`, `geography`, `weather`, `lighting`, `colorPalette`, `visualSignature`, `canonicalDescription`; scene `narrativePurpose`, `phase`, `visualDescription`, the whole `transition.*` chain; `dialogue[].text`.
-- **English, unchanged** (these feed Flow's generation mechanics directly, not the audience-facing story): scene `camera.*` (shotType/movement/angle/position), `composition.*` (foreground/midground/background), `continuity.*` (timeOfDay/weather/activeProps/characterState/clothingState/lightingConditions), `negativeConstraints[]`, `mustHappen[]`, `motionPrompt`, `asmr[]`, `dialogue[].tone`; `voiceDescription`, `flowVoiceName`, `ttsVoice`. Also unchanged: `CHARACTER_STYLE_PROMPT_PREFIX` itself and every hardcoded prompt-scaffolding string in `StoryCompiler` (e.g. `[CHARACTER LOCK]`, `[NEGATIVE CONTINUITY CONSTRAINTS]`) — those are code, not authored content.
+**Three buckets — memorize this split:**
 
-No untranslated third language and no non-Latin script anywhere in either
-bucket — write the Roman Urdu/Hindi word, not an English loanword dressed up,
-and never Devanagari/Perso-Arabic script (this was an explicit choice over
-native script — see the reasoning below). The existing "no Japanese, Chinese,
-Korean or other non-Latin characters" negative constraint baked into every
-compiled image prompt (`StoryCompiler.compileImagePrompt`) needs no change —
-Roman Urdu/Hindi is Latin script, so it's already compliant.
+**Bucket 1 — Roman Urdu/Hindi (Latin script only):** Fields that a human reads but that *never* reach any Flow prompt. AI never sees these, so Urdu phrasing is fine here.
+- `title`, `theme`, `synopsis`
+- scene `narrativePurpose`, `phase`
 
-**Known risk, not yet empirically tested**: `appearance.*` and the location
-descriptor fields (environment/architecture/weather/lighting/colorPalette) are
-narrative content per the split above, but they're also fed *verbatim* into
-Flow's CHARACTER LOCK / LOCATION LOCK image-generation prompt blocks
-(`compileImagePrompt`) for visual-consistency instructions — unlike
-title/theme/synopsis/dialogue, which a human reads but Flow's image prompt
-never touches directly. Whether Flow reliably parses Roman Urdu/Hindi visual
-descriptors ("ghane kaale baal" for "thick black hair") as well as it parses
-English ones is unconfirmed. Watch for this on the first Urdu/Hindi
-`references` run the same way past UI-drift issues were watched for — if
-character/location consistency degrades, that's the first place to look,
-and the fallback is switching just those fields' *values* to English prose
-while keeping everything else (dialogue, synopsis, etc.) in Urdu/Hindi; no
-schema change needed either way.
+**Bucket 2 — Exact Urdu script / Perso-Arabic (اردو):** One field only — `dialogue[].text`. Google Flow's TTS voices (Achird, Autonoe, Algenib, Gacrux, etc.) mis-stress and anglicize Roman-script Urdu. Real Urdu script is pronounced correctly. Write every spoken line in اردو script.
+- Example ✅: `"text": "پھر میری شادی ہو گئی۔"`
+- Example ❌: `"text": "Phir meri shaadi ho gayi."`
 
-Why Roman script over native Urdu (اردو) or Devanagari (हिन्दी): this project's
-whole pipeline assumes Latin-script ASCII-safe text — `id` slugs, the macOS
-`say` TTS fallback (`story.config.compose.dialogue: "tts"`), and the
-content-safety word-lists in `src/story/compiler.ts` (see below) all work on
-literal string matching that a non-Latin script would sidestep entirely
-(macOS `say` has no dedicated Urdu voice, and non-Latin text would need a
-second, parallel safety-word list in a script this codebase has never
-handled). This was a deliberate user choice (2026-09-07), not a default —
-don't revisit it without asking.
+**Bucket 3 — English (everything else that reaches Flow):** All fields compiled into image prompts, video prompts, or any other Flow instruction. English gives Flow the highest accuracy and reliability.
+- Character: `role`, `personality[]`, `visualSignature`, `canonicalDescription`, every `appearance.*` field (age, gender, face, hair, skinTone, bodyType, clothing, accessories[])
+- Location: `name`, `environment`, `architecture`, `geography`, `weather`, `lighting`, `colorPalette`, `visualSignature`, `canonicalDescription`
+- Scene: `visualDescription`, the whole `transition.*` chain (previousSceneEnding, currentSceneOpening, currentSceneAction, currentSceneEnding, nextSceneTransition), `camera.*`, `composition.*`, `continuity.*`, `mustHappen[]`, `negativeConstraints[]`, `motionPrompt`, `asmr[]`
+- Dialogue metadata: `dialogue[].tone`, `voiceDescription`, `flowVoiceName`, `ttsVoice`
+- All hardcoded prompt-scaffolding strings in `StoryCompiler` (`CHARACTER_STYLE_PROMPT_PREFIX`, `[CHARACTER LOCK]`, `[NEGATIVE CONTINUITY CONSTRAINTS]`, etc.) — those are code, not authored content.
+
+No Devanagari/Perso-Arabic script in Bucket 3 fields. The existing "no Japanese, Chinese, Korean or other non-Latin characters" negative constraint in every compiled image prompt (`StoryCompiler.compileImagePrompt`) needs no change — English is Latin script already. `dialogue[].text` (Bucket 2) is never fed into image prompts, so Perso-Arabic there is safe.
+
+Why `dialogue[].text` is the only Urdu-script exception: it is consumed exclusively by Google Flow's TTS voices — it does not go into any image prompt, video motion prompt, or macOS `say` call — so Perso-Arabic script there is both safe and necessary for correct pronunciation. All other Perso-Arabic/Devanagari is still excluded. This was a deliberate user choice (2026-09-10) — don't revisit without asking.
 
 **Content-safety word lists now cover Roman Urdu/Hindi too.**
 `MINOR_CODED_WORDS`, `TOUCH_CONTACT_PATTERNS`, `UNSAFE_CONTENT_WORDS`, and
