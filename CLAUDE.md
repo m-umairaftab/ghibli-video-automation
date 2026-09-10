@@ -517,6 +517,24 @@ No Devanagari/Perso-Arabic script in Bucket 3 fields. The existing "no Japanese,
 
 Why `dialogue[].text` is the only Urdu-script exception: it is consumed exclusively by Google Flow's TTS voices — it does not go into any image prompt, video motion prompt, or macOS `say` call — so Perso-Arabic script there is both safe and necessary for correct pronunciation. All other Perso-Arabic/Devanagari is still excluded. This was a deliberate user choice (2026-09-10) — don't revisit without asking.
 
+### Urdu TTS pronunciation — Pakistani style + disambiguation (as of 2026-09-10)
+
+Two mandatory practices whenever authoring Urdu-script dialogue (`dialogue[].text`):
+
+**1. Always specify Pakistani Urdu in `voiceDescription`.**
+Google Flow TTS voices default to a generic or Indian-Hindi accent when given Urdu script. Every character's `voiceDescription` must explicitly say "Pakistani Urdu accent and style" so the TTS uses the correct register, intonation, and vocabulary stress patterns. Example:
+- ✅ `"voiceDescription": "warm, calm adult male voice, Pakistani Urdu accent and style, friendly and steady pace"`
+- ❌ `"voiceDescription": "warm, calm adult male voice, friendly and steady pace"` — missing accent → likely Indian-accented output
+
+**2. Use `dialogue[].tone` to resolve ambiguous pronunciations and clarify TTS intent.**
+Urdu has many words that look identical in script but are pronounced differently depending on context, or that a TTS may misread as a different language's word. Whenever a dialogue line contains such a word, add a pronunciation note inside the `tone` field — in English, so the TTS instruction is unambiguous. Common cases to always flag:
+
+- **"تو"** — could be read as "tu" (تُو = you, informal) OR "toh" (تو = so/then). These are the same spelling without diacritics. Always clarify in `tone`: `"'تو' here means 'so/then' (pronounced 'toh', NOT 'tu' which means 'you')"`
+- **Letter-spelled abbreviations (BMW, etc.)** — Urdu script spells them phonetically as "بی ایم ڈبلیو". TTS may try to read this as a single word. Always clarify in `tone`: `"'بی ایم ڈبلیو' must be spoken as three separate letters: B … M … W, not as one blended word"`
+- **Any word where the written form matches another common word**: add `"'X' here means [English meaning], pronounced [phonetic hint]"` in the `tone` field.
+
+The `tone` field is English (Bucket 3), so adding English pronunciation notes there never violates the 3-bucket rule — it's the correct and intended place for all TTS delivery instructions.
+
 **Content-safety word lists now cover Roman Urdu/Hindi too.**
 `MINOR_CODED_WORDS`, `TOUCH_CONTACT_PATTERNS`, `UNSAFE_CONTENT_WORDS`, and
 `ANIMAL_SPECIES_WORDS` in `src/story/compiler.ts` each got a Roman Urdu/Hindi
